@@ -2,6 +2,8 @@
 
 Android 户外轨迹工具。当前版本 `0.2.0-rc1` 供小范围安装验收，支持 Android 8.0 及以上，目标 API 35。请携带独立的导航和应急装备。
 
+[下载签名 APK（0.2.0-rc1，1.96 MB）](releases/0.2.0-rc1/TrailLite-0.2.0-rc1.apk?raw=true) · [SHA-256 校验值](releases/0.2.0-rc1/SHA256SUMS)
+
 [安装与验收](docs/PILOT.md) · [需求归档](docs/requirements/README.md) · [产品需求](docs/requirements/v1.1/PRD.md) · [验收模板](docs/requirements/v1.1/acceptance.csv) · [地图与依赖声明](docs/NOTICE.md)
 
 ## 当前能力
