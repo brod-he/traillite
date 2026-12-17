@@ -18,16 +18,39 @@ import java.io.File
 class LayoutTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
 
-    private fun capture(name: String) {
+    private fun capture(name: String, dialog: Boolean = false) {
         screen.waitForIdle()
         screen.runOnIdle {
-            val view = screen.activity.window.decorView
+            val view = if (dialog) requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window).decorView
+                else screen.activity.window.decorView
             val bitmap = view.drawToBitmap()
             val dir = File("build/reports/screens").apply { mkdirs() }
             File(dir, "$name.png").outputStream().use {
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         }
+    }
+
+    @Test fun chooseAndCancelOnlineProviders() {
+        val app = RuntimeEnvironment.getApplication() as TrailApp
+        screen.onNodeWithText("同意并进入").performClick()
+        screen.onNodeWithText("图源 · 离线地图").performClick()
+        screen.onNodeWithText("高德卫星").assertIsDisplayed()
+        screen.onNodeWithText("影像").assertIsDisplayed()
+        capture("06-sources", dialog = true)
+        screen.onNodeWithText("地形").performClick()
+        screen.onNodeWithText("同意并切换").performClick()
+        screen.onNodeWithText("请填写 32 位有效 Key").assertExists()
+        screen.onNodeWithText("返回").performClick()
+        screen.onNodeWithText("高德地图").performClick()
+        screen.onNodeWithText("申请高德 Key").assertExists()
+        screen.onNodeWithText("返回").performClick()
+        screen.onNodeWithText("OpenStreetMap").performClick()
+        screen.onNodeWithText("同意并切换").performClick()
+        screen.onNodeWithText("图源 · OpenStreetMap").performClick()
+        screen.onNodeWithText("离线地图").performClick()
+        screen.onNodeWithText("图源 · 离线地图").assertIsDisplayed()
+        Assert.assertFalse(app.atlas.online)
     }
 
     @Test fun walkthrough() {
@@ -51,7 +74,7 @@ class LayoutTest {
         screen.onNodeWithText("开始跟随").assertIsDisplayed()
         capture("03-detail")
         screen.onNodeWithText("设置").performClick()
-        screen.onNodeWithText("在线街道与步道").assertIsDisplayed()
+        screen.onNodeWithText("切换图源 · 离线地图").assertIsDisplayed()
         capture("04-settings")
     }
 
@@ -118,6 +141,6 @@ class LayoutTest {
         screen.onNodeWithContentDescription("定位并居中").assertIsDisplayed()
         screen.onNodeWithText("设置").performClick()
         screen.onNodeWithText("选择离线包").assertIsDisplayed()
-        screen.onNodeWithText("在线街道与步道").assertIsDisplayed()
+        screen.onNodeWithText("切换图源 · 离线地图").assertIsDisplayed()
     }
 }

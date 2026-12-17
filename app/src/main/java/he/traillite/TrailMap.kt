@@ -103,6 +103,22 @@ fun TrailMap(
     var following by remember(focus) { mutableStateOf(locate != null && reference == null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     val side = with(LocalDensity.current) { 256.dp.toPx() }
+    val atlas = app.atlas
+    // Opening a GPX file must never send its location to an online provider.
+    val local = remember { Selection(MapSource.LOCAL) }
+    val selection = if (locate == null) local else atlas.sources.current
+    val source = selection.source
+    val limits = source.levels
+    if (source.provider == Provider.AMAP && locate != null) {
+        SideEffect { atlas.view = null }
+        NativeMap(modifier, selection, center.point(), z.coerceIn(limits), lines, reference, marks, fix, old,
+            following, { following = it }, locate) { point, zoom ->
+            center = point.world()
+            z = zoom
+        }
+        return
+    }
+    LaunchedEffect(selection) { z = z.coerceIn(limits) }
     val n = 1 shl z
     val span = side.toDouble() * n
     val left = center.x * n - size.width * 0.5 / side
@@ -111,9 +127,8 @@ fun TrailMap(
     val row = floor(top).toInt()
     val endCol = ceil(left + size.width / side).toInt()
     val endRow = ceil(top + size.height / side).toInt()
-    val atlas = app.atlas
     val packages = atlas.packages
-    val online = atlas.online && locate != null
+    val online = source != MapSource.LOCAL
     val places by produceState<Places?>(null, app) {
         value = withContext(Dispatchers.IO) { Places(app) }
     }
@@ -121,33 +136,58 @@ fun TrailMap(
     if (locate != null && size != IntSize.Zero) SideEffect {
         atlas.view = Coverage(left/n, top/n, (left + size.width / side)/n, (top + size.height / side)/n) to z
     }
-    val bitmaps by produceState<Map<Tile, Rendered>>(emptyMap(), region, packages, online, z, col, row, endCol, endRow) {
-        val level = z
-        val keys = (col until endCol).flatMap { x ->
-            (max(0, row) until min(1 shl level, endRow)).map { y -> Tile(level, x, y) }
-        }
-        value = withContext(Dispatchers.IO) {
-            keys.mapNotNull { key -> atlas.read(key, region?.key)?.let { key to it } }.toMap()
-        }
-        if (online && level <= 19) {
-            delay(350) // Never prefetch outside the settled viewport.
+    var retry by remember(selection) { mutableIntStateOf(0) }
+    var warning by remember(selection) { mutableStateOf<String?>(null) }
+    var fetching by remember(selection) { mutableStateOf(false) }
+    val bitmaps by key(selection) {
+        produceState<Map<Tile, Rendered>>(emptyMap(), region, packages, z, col, row, endCol, endRow, retry) {
+            warning = null
+            fetching = online
+            val level = z
+            val keys = (col until endCol).flatMap { x ->
+                (max(0, row) until min(1 shl level, endRow)).map { y -> Tile(level, x, y) }
+            }
+            if (!online) {
+                value = withContext(Dispatchers.IO) {
+                    keys.mapNotNull { key -> atlas.read(key, region?.key)?.let { key to it } }.toMap()
+                }
+                return@produceState
+            }
+            if (level !in limits || keys.isEmpty()) return@produceState
+            value = value.filterKeys { it in keys }
+            delay(350)
             val results = mutableMapOf<Tile, Rendered?>()
-            for (key in keys) {
-                if (key in value || !atlas.online) continue
-                val normalized = key.normalized()
+            val job = coroutineContext.job
+            fun active() = job.isActive && selection === atlas.sources.current
+            for (tile in keys) {
+                if (!active()) return@produceState
+                if (tile in value) continue
+                val normalized = tile.normalized()
                 if (!results.containsKey(normalized)) {
-                    results[normalized] = withContext(Dispatchers.IO) {
-                        runCatching { if (atlas.online) atlas.network.get(key) else null }.getOrNull()
+                    try {
+                        results[normalized] = withContext(Dispatchers.IO) {
+                            if (!active()) null
+                            else if (source.provider == Provider.TDT) atlas.network.tianditu.get(selection, tile, ::active)
+                            else atlas.network.get(tile)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        warning = (e as? TileFailure)?.hint ?: "地图加载失败，请检查网络"
+                        break
                     }
                 }
-                results[normalized]?.let { value = value + (key to it) }
+                if (!active()) return@produceState
+                results[normalized]?.let { value = value + (tile to it) }
             }
+            if (value.size < keys.size && warning == null) warning = "部分底图未加载"
+            fetching = false
         }
     }
-    LaunchedEffect(following, fix, base) {
+    LaunchedEffect(following, fix, base, selection) {
         if (following && fix != null) {
             center = fix.point.world()
-            if (z < 10) z = 15
+            if (z < 10) z = 15.coerceIn(limits)
         }
     }
     val grid = MaterialTheme.colorScheme.outlineVariant
@@ -160,7 +200,7 @@ fun TrailMap(
     val unit = 10.0.pow(floor(log10(maximum)))
     val scale = (unit * when { maximum >= 5*unit -> 5; maximum >= 2*unit -> 2; else -> 1 }).coerceAtLeast(1.0)
     Box(modifier.clip(RoundedCornerShape(20.dp)).onSizeChanged { size = it }) {
-        Canvas(Modifier.fillMaxSize().pointerInput(side, base) {
+        Canvas(Modifier.fillMaxSize().pointerInput(side, base, selection) {
             var factor = 1f
             detectTransformGestures { _, pan, zoom, _ ->
                 following = false
@@ -169,7 +209,7 @@ fun TrailMap(
                 center = World(shift - floor(shift), (center.y - pan.y / pixels).coerceIn(0.0, 1.0))
                 factor *= zoom
                 if (factor > 1.5 || factor < 0.66) {
-                    z = (z + if (factor > 1) 1 else -1).coerceIn(0, 22)
+                    z = (z + if (factor > 1) 1 else -1).coerceIn(limits)
                     factor = 1f
                 }
             }
@@ -196,9 +236,12 @@ fun TrailMap(
                 drawIntoCanvas { places?.paint(it.nativeCanvas, center, span, density, dark) }
             }
             bitmaps.forEach { (tile, rendered) ->
-                val bmp = rendered.bitmap
-                if (tile.z == z) drawImage(bmp, dstOffset = IntOffset(((tile.x-left)*side).roundToInt(),
-                    ((tile.y-top)*side).roundToInt()), dstSize = IntSize(ceil(side).toInt(), ceil(side).toInt()))
+                if (tile.z == z) {
+                    val dst = IntOffset(((tile.x-left)*side).roundToInt(), ((tile.y-top)*side).roundToInt())
+                    val extent = IntSize(ceil(side).toInt(), ceil(side).toInt())
+                    drawImage(rendered.bitmap, dstOffset = dst, dstSize = extent)
+                    rendered.annotations?.let { drawImage(it, dstOffset = dst, dstSize = extent) }
+                }
             }
             fun pos(p: Point): Offset {
                 val world = p.world()
@@ -247,6 +290,8 @@ fun TrailMap(
         val osm = OSM_CREDIT in credits
         val desc = when {
             old -> "位置已过期"
+            fetching && bitmaps.isEmpty() -> "加载中"
+            source.provider == Provider.TDT && bitmaps.isNotEmpty() -> source.title
             bitmaps.isNotEmpty() -> if (osm) "在线地图 / 缓存" else "离线地图"
             overview != null -> "地理概览"
             else -> "此范围无底图"
@@ -274,21 +319,31 @@ fun TrailMap(
         Surface(Modifier.align(Alignment.CenterEnd).padding(10.dp),
             shadowElevation = 3.dp, shape = RoundedCornerShape(16.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton({ z = min(z+1, 22) }, enabled = z < 22) { Icon(Icons.Default.Add, "放大地图") }
+                IconButton({ z = min(z+1, limits.last) }, enabled = z < limits.last) { Icon(Icons.Default.Add, "放大地图") }
                 HorizontalDivider(Modifier.width(24.dp))
-                IconButton({ z = max(z-1, 0) }, enabled = z > 0) {
+                IconButton({ z = max(z-1, limits.first) }, enabled = z > limits.first) {
                     Canvas(Modifier.size(18.dp).semantics { contentDescription = "缩小地图" }) {
                         drawLine(ink, Offset(0f,this.center.y), Offset(this.size.width,this.center.y), 2.dp.toPx())
                     }
                 }
                 if (locate != null) {
                     HorizontalDivider(Modifier.width(24.dp))
-                    IconButton({
+                    IconButton(onClick = {
                         following = true
-                        if (fix != null) { center = fix.point.world(); z = max(z, 15) }
+                        if (fix != null) {
+                            center = fix.point.world()
+                            z = max(z, 15).coerceIn(limits)
+                        }
                         locate()
                     }) { Icon(Icons.Default.LocationOn, "定位并居中", tint = if (following) ink else stale) }
                 }
+            }
+        }
+        warning?.let { hint ->
+            Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 54.dp).padding(horizontal = 16.dp)
+                .clickable { retry++ }, color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp)) {
+                Text(hint + " · 重试", Modifier.padding(10.dp), style = MaterialTheme.typography.labelMedium)
             }
         }
         val uriHandler = LocalUriHandler.current

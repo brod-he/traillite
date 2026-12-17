@@ -18,6 +18,12 @@
 
 ## 用户主动开启的在线地图
 
+**高德地图**使用[高德 Android SDK 11.2.100](https://repo.maven.apache.org/maven2/com/amap/api/3dmap-location-search/11.2.100_loc11.2.100_sea9.8.1/)，适用高德的专有许可。集成包包含定位和搜索组件，轻迹仅调用地图和坐标转换功能。授权后由原生控件展示地图和署名。请阅读[高德隐私政策](https://lbs.amap.com/pages/privacy/)。
+
+**天地图**使用[国家地理信息公共服务平台](https://www.tianditu.gov.cn/)的 WMTS 底图与中文注记服务。使用前需核实账户允许的终端、覆盖区域、额度、地图署名及审图号要求。未将瓦片用于离线批量下载。
+
+[图源选择、隐私与验证范围](MAP-SOURCES.md)
+
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，数据库采用 [ODbL](https://opendatacommons.org/licenses/odbl/)。遵循 [OSMF 瓦片政策](https://operations.osmfoundation.org/policies/tiles/) 与 [隐私政策](https://osmfoundation.org/wiki/Privacy_Policy)。本次小范围验收提供自选在线浏览，服务可用性及覆盖地区无保证。仅请求首页当前视野的瓦片，使用可识别的 User-Agent 并遵循 HTTP 缓存头。禁止使用该服务批量抓取和预下载离线地图。大规模分发前应确认运营地区、合规要求与长期供应商。
 
 导入的离线包由用户提供，仅应使用来源可信、允许在对应地区使用的栅格数据。测试网格与演示 GPX 是合成数据，未采集真实用户位置。

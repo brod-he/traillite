@@ -76,6 +76,9 @@ fun Dashboard(s: Sessions, region: Region?, locate: () -> Unit, maps: () -> Unit
     val distance = d?.distance ?: 0.0
     val count = parts.sumOf { it.size }
     val route = s.route
+    val sources = (LocalContext.current.applicationContext as TrailApp).atlas.sources
+    var choosing by remember { mutableStateOf(false) }
+    if (choosing) SourceDialog(sources, { choosing = false }, maps)
     var markAt by remember { mutableStateOf<Fix?>(null) }
     markAt?.let { location ->
         var name by remember { mutableStateOf("") }
@@ -99,7 +102,7 @@ fun Dashboard(s: Sessions, region: Region?, locate: () -> Unit, maps: () -> Unit
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = maxHeight
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Title("轻迹", "离线地图", maps)
+            Title("轻迹", "图源 · " + sources.source.title) { choosing = true }
             TrailMap(Modifier.fillMaxWidth().height((height - when {
                 route != null && d != null -> 390.dp
                 d != null -> 302.dp

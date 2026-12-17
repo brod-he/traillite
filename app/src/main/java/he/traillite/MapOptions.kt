@@ -21,7 +21,7 @@ fun MapOptions(theme: Int, change: (Int) -> Unit, pick: () -> Unit, show: (Regio
     val atlas = app.atlas
     val prefs = app.prefs
     val scope = rememberCoroutineScope()
-    var ask by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
     var cacheMessage by remember { mutableStateOf("") }
     var eco by remember { mutableStateOf(prefs.getBoolean("eco", false)) }
     var keep by remember { mutableStateOf(prefs.getBoolean("awake", false)) }
@@ -49,16 +49,17 @@ fun MapOptions(theme: Int, change: (Int) -> Unit, pick: () -> Unit, show: (Regio
             if (BuildConfig.TILE_HOST.isNotBlank()) AreaControls(app)
         }
         Section("地图来源") {
-            Toggle("在线街道与步道", atlas.online) { if (it) ask = true else atlas.allowOnline(false) }
-            Text("OpenStreetMap 仅供交互浏览。关闭后仅使用本地离线包与地理概览，缓存不保证离线覆盖。",
-                style = MaterialTheme.typography.bodySmall)
+            FilledTonalButton({ choosing = true }, Modifier.fillMaxWidth(), enabled = atlas.sources.ready) {
+                Text("切换图源 · " + atlas.sources.source.title)
+            }
+            Text("图源仅用于首页。导入预览和轨迹详情保持离线。高德和天地图需单独授权。", style = MaterialTheme.typography.bodySmall)
             TextButton({
                 scope.launch {
                     cacheMessage = withContext(Dispatchers.IO) {
-                        runCatching { atlas.network.clear(); "已清理在线缓存" }.getOrDefault("清理失败，请重试")
+                        runCatching { atlas.network.clear(); "已清理 OpenStreetMap 缓存" }.getOrDefault("清理失败，请重试")
                     }
                 }
-            }) { Text(cacheMessage.ifBlank { "清理在线地图缓存" }) }
+            }) { Text(cacheMessage.ifBlank { "清理 OpenStreetMap 缓存" }) }
         }
         Section("户外记录") {
             Toggle("省电模式", eco) { eco = it; prefs.edit { putBoolean("eco", it) } }
@@ -81,8 +82,8 @@ fun MapOptions(theme: Int, change: (Int) -> Unit, pick: () -> Unit, show: (Regio
             Text("TrailLite  /  " + BuildConfig.VERSION_NAME, color = MaterialTheme.colorScheme.primary)
         }
     }
-    if (ask) Confirm("开启后，浏览地图时会向 OpenStreetMap 请求当前视野的瓦片。对方可获知 IP、视野和缩放级别，可能推断大致位置。不会发送 GPX 文件。是否开启？",
-        { ask = false }) { ask = false; atlas.allowOnline(true) }
+    if (choosing) SourceDialog(atlas.sources, { choosing = false })
+
 }
 
 @Composable

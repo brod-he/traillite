@@ -76,12 +76,12 @@ class MainActivity : ComponentActivity() {
                 surfaceContainer = Color(0xFFFAFCF9), secondaryContainer = Color(0xFFCDEEE2),
                 onSecondaryContainer = Color(0xFF004832), surface = Color(0xFFF7FBF8),
                 background = Color(0xFFF7FBF8), surfaceVariant = Color(0xFFE0EEE6))) {
-                var accepted by remember { mutableStateOf(app.prefs.getBoolean("privacy2", false)) }
+                var accepted by remember { mutableStateOf(app.prefs.getBoolean("privacy3", false)) }
                 if (!accepted) {
                     AlertDialog(onDismissRequest = { finish() }, title = { Text("欢迎使用轻迹") },
                         text = { Text(PRIVACY) },
                         confirmButton = { TextButton({
-                            app.prefs.edit { putBoolean("privacy2", true) }
+                            app.prefs.edit { putBoolean("privacy3", true) }
                             accepted = true
                         }) { Text("同意并进入") } },
                         dismissButton = { TextButton({ finish() }) { Text("退出") } })
@@ -186,6 +186,7 @@ class MainActivity : ComponentActivity() {
                         it.lastModified() < System.currentTimeMillis() - 86_400_000
                     }?.forEach { it.deleteRecursively() }
                 }
+                if (!app.atlas.sources.restore()) message = "无法解密图源 Key，请重新配置"
                 refresh()
                 region = withContext(Dispatchers.IO) { app.atlas.load() }
             }.onFailure { message = "读取本地数据失败，请检查离线包和可用空间" }
@@ -243,6 +244,7 @@ class MainActivity : ComponentActivity() {
         val mapPicker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
             if (uri != null) work {
                 region = withContext(Dispatchers.IO) { app.atlas.importFile(uri) }
+                app.atlas.sources.select(MapSource.LOCAL)
                 tab = 0
                 message = "已载入本地地图"
             }
@@ -347,7 +349,7 @@ class MainActivity : ComponentActivity() {
                     })
                     else -> MapOptions(theme, changeTheme, {
                         mapPicker.launch(arrayOf("*/*"))
-                    }, { pack -> region = pack; tab = 0 }, { key ->
+                    }, { pack -> app.atlas.sources.select(MapSource.LOCAL); region = pack; tab = 0 }, { key ->
                         confirm("移除此离线包？已保存的轨迹会保留。") {
                             work {
                                 withContext(Dispatchers.IO) { app.atlas.delete(key) }
@@ -398,4 +400,4 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-const val PRIVACY = "轻迹在记录和跟随期间使用 GPS，锁屏后继续定位。轨迹保存在本机。默认离线，只有主动开启在线地图后才向 OpenStreetMap 发送视野瓦片请求，可能暴露大致位置。卸载会清除私有数据，请提前导出 GPX。导出或分享的文件含位置和时间，请谨慎选择接收方。户外请结合实地环境判断，勿将轨迹作为唯一安全依据。"
+const val PRIVACY = "轻迹在记录和跟随期间使用 GPS，锁屏后继续定位。轨迹保存在本机。默认离线。选择在线图源并授权后，首页会向所选服务请求地图，可能暴露大致位置。高德 SDK 会处理设备信息和地图坐标。可切回离线地图并删除图源授权。卸载会清除私有数据，请提前导出 GPX。导出或分享的文件含位置和时间，请谨慎选择接收方。户外请结合实地环境判断，勿将轨迹作为唯一安全依据。"

@@ -28,7 +28,7 @@ class DeviceTest {
         screen.onNodeWithText("选择离线包").assertExists()
         screen.onNodeWithText("深色").performScrollTo().performClick()
         screen.onNodeWithText("地图").performClick()
-        screen.onNodeWithText("离线地图").assertExists()
+        screen.onNodeWithText("图源 · 离线地图").assertExists()
     }
 
     @Test fun diskRecoveryAndLibraryLifecycle() {

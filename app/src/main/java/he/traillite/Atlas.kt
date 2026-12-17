@@ -1,7 +1,6 @@
 package he.traillite
 
 import android.content.Context
-import androidx.core.content.edit
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -63,7 +62,7 @@ data class Coverage(val west: Double, val north: Double, val east: Double, val s
     }
 }
 
-data class Rendered(val bitmap: ImageBitmap, val credit: String)
+data class Rendered(val bitmap: ImageBitmap, val credit: String, val annotations: ImageBitmap? = null)
 
 class Atlas(private val context: Context) {
     private val dir get() = context.filesDir
@@ -73,15 +72,9 @@ class Atlas(private val context: Context) {
     var damaged by mutableStateOf<List<String>>(emptyList())
         private set
     var view: Pair<Coverage, Int>? = null
-    var online by mutableStateOf(context.getSharedPreferences("options", 0).getBoolean("osm", false))
-        private set
     val network by lazy { OnlineTiles(context) }
-
-    fun allowOnline(enabled: Boolean) {
-        online = enabled
-        context.getSharedPreferences("options", 0).edit { putBoolean("osm", enabled) }
-        if (!enabled) network.stop()
-    }
+    val sources = MapSources(context) { network.stop() }
+    val online get() = sources.source != MapSource.LOCAL
 
     private fun open(f: File) = SQLiteDatabase.openDatabase(f.path, null,
         SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)

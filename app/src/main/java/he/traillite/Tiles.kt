@@ -12,12 +12,12 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-private const val AGENT = "TrailLite/" + BuildConfig.VERSION_NAME + " (+https://github.com/brod-he/traillite)"
+internal const val AGENT = "TrailLite/" + BuildConfig.VERSION_NAME + " (+https://github.com/brod-he/traillite)"
 const val OSM_CREDIT = "© OpenStreetMap contributors"
 private val client = OkHttpClient.Builder().followRedirects(false)
     .callTimeout(12, TimeUnit.SECONDS).build()
 
-private fun Response.imageBytes(): ByteArray? {
+internal fun Response.imageBytes(): ByteArray? {
     if (!isSuccessful) return null
     val source = body?.source() ?: return null
     if (source.request(1_500_001L)) return null
@@ -30,7 +30,8 @@ class OnlineTiles(private val context: Context) {
     private val http = client.newBuilder().cache(cache).dispatcher(Dispatcher()).build()
     private val offline = CacheControl.Builder().onlyIfCached().maxStale(365, TimeUnit.DAYS).build()
     private var backoff = 0L
-    fun stop() = http.dispatcher.cancelAll()
+    val tianditu = Tianditu()
+    fun stop() { http.dispatcher.cancelAll(); tianditu.stop() }
     fun clear() = cache.evictAll()
     fun get(tile: Tile): Rendered? {
         val key = tile.normalized()

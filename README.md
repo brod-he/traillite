@@ -1,14 +1,16 @@
 # 轻迹 TrailLite
 
-Android 户外轨迹工具。当前版本 `0.2.0-rc1` 供小范围安装验收，支持 Android 8.0 及以上，目标 API 35。请携带独立的导航和应急装备。
+Android 户外轨迹工具。当前版本 `0.3.0-rc1` 供小范围安装验收，支持 Android 8.0 及以上，目标 API 35。请携带独立的导航和应急装备。
 
-[下载签名 APK（0.2.0-rc1，1.96 MB）](releases/0.2.0-rc1/TrailLite-0.2.0-rc1.apk?raw=true) · [SHA-256 校验值](releases/0.2.0-rc1/SHA256SUMS)
+[下载 64 位 ARM 版](releases/0.3.0-rc1/TrailLite-0.3.0-rc1-arm64-v8a.apk?raw=true) · [32 位 ARM 版](releases/0.3.0-rc1/TrailLite-0.3.0-rc1-armeabi-v7a.apk?raw=true) · [SHA-256 校验值](releases/0.3.0-rc1/SHA256SUMS) · [旧版归档](releases/0.2.0-rc1)
+
+**[国内图源使用指南](docs/MAP-SOURCES.md)** · 点首页右上角“图源”切换。高德与天地图分别需要自己的授权 Key，安装包不含共享 Key。
 
 [安装与验收](docs/PILOT.md) · [需求归档](docs/requirements/README.md) · [产品需求](docs/requirements/v1.1/PRD.md) · [验收模板](docs/requirements/v1.1/acceptance.csv) · [地图与依赖声明](docs/NOTICE.md)
 
 ## 当前能力
 
-- 地图可平移、缩放、回中，显示定位精度。内置 Natural Earth 地理概览，支持多份本地栅格 MBTiles。默认关闭在线地图，用户确认后可用 OpenStreetMap 交互浏览并清理缓存。
+- 地图可平移、缩放、回中，显示定位精度。内置 Natural Earth 地理概览，支持多份本地栅格 MBTiles。默认离线，允许切换高德标准图和卫星图、天地图矢量图、影像图和地形图，以及 OpenStreetMap。
 - 记录使用定位前台服务，支持省电采样、通知暂停与继续、航点、分段和草稿恢复。总时长包含暂停，有效时长排除暂停。运行时使用系统单调时钟，跨进程继续草稿时用设备时间估算中断间隔。
 - 轨迹库区分实录与导入，可按名称、活动类型或备注检索。详情显示海拔剖面、速度和航点。支持 GPX 预览、选择轨迹、导出和系统分享。
 - 单段跟随支持线路进度、偏离、回线、反向与到达提示。跟随和记录可独立启停。跟随不提供路况、自动规划或救援服务。
@@ -19,7 +21,7 @@ Android 户外轨迹工具。当前版本 `0.2.0-rc1` 供小范围安装验收�
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug lintDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
 adb push samples/waypoints.gpx /sdcard/Download/waypoints.gpx
 ```
 
@@ -34,7 +36,7 @@ adb push samples/waypoints.gpx /sdcard/Download/waypoints.gpx
 python tools/verify_pilot.py
 ```
 
-签名包位于 `app/build/outputs/apk/release/app-release.apk`。发布前核对证书指纹，按版本私存 `app/build/outputs/mapping/release/mapping.txt` 以便还原混淆堆栈。验证脚本检查签名、对齐、清单、大小、测试和 Lint。真机检查见[验收指南](docs/PILOT.md)。
+签名包按 ARM 架构分别生成于 `app/build/outputs/apk/release/`。64 位设备选 arm64-v8a，32 位设备选 armeabi-v7a。高德 SDK 仅提供这两种架构。发布前核对证书指纹，按版本私存 `app/build/outputs/mapping/release/mapping.txt` 以便还原混淆堆栈。验证脚本检查签名、对齐、清单、大小、测试和 Lint。真机检查见[验收指南](docs/PILOT.md)。
 
 ### 地图服务
 
