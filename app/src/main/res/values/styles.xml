@@ -1,0 +1,7 @@
+<resources>
+    <style name="TrailTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#006B50</item>
+        <item name="android:windowBackground">#F5F8F4</item>
+    </style>
+</resources>
