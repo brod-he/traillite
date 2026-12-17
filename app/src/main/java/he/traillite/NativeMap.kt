@@ -72,7 +72,7 @@ private inline fun sdkCall(fail: () -> Unit, body: () -> Unit) {
 @Composable
 fun NativeMap(modifier: Modifier, selection: Selection, center: Point, zoom: Int, lines: List<Segment>,
               reference: Segment?, marks: List<Waypoint>, fix: Fix?, old: Boolean, following: Boolean,
-              follow: (Boolean) -> Unit, locate: () -> Unit, moved: (Point, Int) -> Unit) {
+              follow: (Boolean) -> Unit, locate: () -> Unit, recenter: Int, moved: (Point, Int) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val app = context.applicationContext as TrailApp
@@ -81,7 +81,6 @@ fun NativeMap(modifier: Modifier, selection: Selection, center: Point, zoom: Int
     val notifyMove by rememberUpdatedState(moved)
     val notifyFollow by rememberUpdatedState(follow)
     val projection = remember { ProjectionCache(app) }
-    var recenter by remember { mutableIntStateOf(0) }
     var handled by remember { mutableIntStateOf(0) }
     key(selection, attempt) {
         var current by remember { mutableStateOf<TextureMapView?>(null) }
@@ -155,9 +154,9 @@ fun NativeMap(modifier: Modifier, selection: Selection, center: Point, zoom: Int
                 val map = widget.map
                 val dp = context.resources.displayMetrics.density
                 LaunchedEffect(following, fix, recenter, loaded) {
-                    if (following && fix != null) sdkCall(fail) {
-                        val level = if (zoom < 10 || recenter != handled && zoom < 15) 15 else zoom
-                        handled = recenter
+                    if (following && fix != null && (!old || android.os.SystemClock.elapsedRealtime() - fix.at <= 120_000)) sdkCall(fail) {
+                        val level = if (zoom < 10 || recenter != handled) fix.mapZoom() else zoom
+                        if (!old && fix.accuracy <= 120f) handled = recenter
                         map.moveCamera(CameraUpdateFactory.newLatLngZoom(projection.project(fix.point), level.toFloat()))
                     }
                 }
@@ -198,7 +197,7 @@ fun NativeMap(modifier: Modifier, selection: Selection, center: Point, zoom: Int
                     }
                 }
             }
-            FilledTonalIconButton({ follow(true); recenter++; locate() },
+            FilledTonalIconButton(locate,
                 Modifier.align(Alignment.CenterStart).padding(8.dp)) {
                 Icon(Icons.Default.LocationOn, "定位并居中")
             }

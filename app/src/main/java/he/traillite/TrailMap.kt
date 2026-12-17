@@ -86,14 +86,21 @@ private fun fit(parts: List<Segment>): Pair<World, Int> {
 fun TrailMap(
     modifier: Modifier, lines: List<Segment>, reference: Segment? = null, fix: Fix? = null,
     region: Region? = null, focus: Any? = null, locate: (() -> Unit)? = null, old: Boolean = false,
-    marks: List<Waypoint> = emptyList()
+    marks: List<Waypoint> = emptyList(), requestId: Int = 0
 ) {
     val app = LocalContext.current.applicationContext as TrailApp
+    val atlas = app.atlas
+    fun preferredZoom(position: Fix): Int {
+        if (atlas.sources.source == MapSource.LOCAL && atlas.packages.isEmpty() &&
+            reference == null && lines.isEmpty() && position.point.lat in 9.0..55.0 && position.point.lon in 68.0..140.0)
+            return 10
+        return position.mapZoom()
+    }
     val base = remember(focus, region) {
         when {
             reference != null -> fit(listOf(reference))
             lines.isNotEmpty() -> fit(lines)
-            fix != null -> fix.point.world() to 15
+            fix != null -> fix.point.world() to preferredZoom(fix)
             region != null -> region.center.world() to region.zoom
             else -> Point(34.0, 108.0).world() to 6
         }
@@ -103,7 +110,15 @@ fun TrailMap(
     var following by remember(focus) { mutableStateOf(locate != null && reference == null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     val side = with(LocalDensity.current) { 256.dp.toPx() }
-    val atlas = app.atlas
+    var previousRequest by remember { mutableIntStateOf(requestId) }
+    var autoZoom by remember(focus) { mutableStateOf(true) }
+    LaunchedEffect(requestId) {
+        if (previousRequest != requestId) {
+            previousRequest = requestId
+            following = true
+            autoZoom = true
+        }
+    }
     // Opening a GPX file must never send its location to an online provider.
     val local = remember { Selection(MapSource.LOCAL) }
     val selection = if (locate == null) local else atlas.sources.current
@@ -112,7 +127,7 @@ fun TrailMap(
     if (source.provider == Provider.AMAP && locate != null) {
         SideEffect { atlas.view = null }
         NativeMap(modifier, selection, center.point(), z.coerceIn(limits), lines, reference, marks, fix, old,
-            following, { following = it }, locate) { point, zoom ->
+            following, { following = it }, locate, requestId) { point, zoom ->
             center = point.world()
             z = zoom
         }
@@ -198,10 +213,10 @@ fun TrailMap(
             fetching = false
         }
     }
-    LaunchedEffect(following, fix, base, selection) {
-        if (following && fix != null) {
+    LaunchedEffect(following, fix, base, selection, autoZoom, lines.isEmpty()) {
+        if (following && fix != null && (!old || android.os.SystemClock.elapsedRealtime() - fix.at <= 120_000)) {
             center = fix.point.world()
-            if (z < 10) z = 15.coerceIn(limits)
+            if (autoZoom) z = preferredZoom(fix).coerceIn(limits)
         }
     }
     val grid = MaterialTheme.colorScheme.outlineVariant
@@ -342,23 +357,16 @@ fun TrailMap(
         Surface(Modifier.align(Alignment.CenterEnd).padding(10.dp),
             shadowElevation = 3.dp, shape = RoundedCornerShape(16.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton({ z = min(z+1, limits.last) }, enabled = z < limits.last) { Icon(Icons.Default.Add, "放大地图") }
+                IconButton({ autoZoom = false; z = min(z+1, limits.last) }, enabled = z < limits.last) { Icon(Icons.Default.Add, "放大地图") }
                 HorizontalDivider(Modifier.width(24.dp))
-                IconButton({ z = max(z-1, limits.first) }, enabled = z > limits.first) {
+                IconButton({ autoZoom = false; z = max(z-1, limits.first) }, enabled = z > limits.first) {
                     Canvas(Modifier.size(18.dp).semantics { contentDescription = "缩小地图" }) {
                         drawLine(ink, Offset(0f,this.center.y), Offset(this.size.width,this.center.y), 2.dp.toPx())
                     }
                 }
                 if (locate != null) {
                     HorizontalDivider(Modifier.width(24.dp))
-                    IconButton(onClick = {
-                        following = true
-                        if (fix != null) {
-                            center = fix.point.world()
-                            z = max(z, 15).coerceIn(limits)
-                        }
-                        locate()
-                    }) { Icon(Icons.Default.LocationOn, "定位并居中", tint = if (following) ink else stale) }
+                    IconButton(onClick = locate) { Icon(Icons.Default.LocationOn, "定位并居中", tint = if (following) ink else stale) }
                 }
             }
         }

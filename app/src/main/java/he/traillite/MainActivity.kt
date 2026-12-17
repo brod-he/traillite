@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private var finishId by mutableStateOf<String?>(null)
     private val app get() = application as TrailApp
     private val gps by lazy { getSystemService(LocationManager::class.java) }
+    private val locator by lazy { MapLocator(gps) }
     private var needNotice = true
     private var pending by mutableStateOf<(() -> Unit)?>(null)
     private var requestGps by mutableStateOf(false)
@@ -108,43 +109,34 @@ class MainActivity : ComponentActivity() {
 
     private fun precise() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    private fun permissionGranted() = precise() || (!needNotice &&
+        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+
     private fun authorized() {
-        val next = pending
-        pending = null
-        if (!precise()) {
+        val next = pending ?: return
+        if (!permissionGranted()) {
             requestSettings = true
             return
         }
-        if (LocationManager.GPS_PROVIDER !in gps.allProviders) {
+        if (needNotice && LocationManager.GPS_PROVIDER !in gps.allProviders) {
+            pending = null
             message = "该设备不支持 GPS，仍可浏览或导入路线"
             return
         }
-        if (!gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+        if (!androidx.core.location.LocationManagerCompat.isLocationEnabled(gps) ||
+            needNotice && !gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
             requestGps = true
             return
         }
+        pending = null
         if (needNotice && !getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
             message = "通知未开启，锁屏提醒可能不可见。仍可在应用内操作。"
-        next?.invoke()
+        next()
     }
 
-    @Suppress("DEPRECATION")
-    private fun locateOnce() {
-        if (!precise() || app.sessions.interval > 0 && app.sessions.active) return
-        val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) = app.sessions.processLocation(location)
-            override fun onProviderEnabled(provider: String) {}
-            override fun onProviderDisabled(provider: String) {}
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-        }
-        try {
-            gps.requestSingleUpdate(LocationManager.GPS_PROVIDER, listener, mainLooper)
-        } catch (_: SecurityException) {
-            requestSettings = true
-            return
-        }
-        Handler(mainLooper).postDelayed({ gps.removeUpdates(listener) }, 30000)
-        android.widget.Toast.makeText(this, "正在定位，请在开阔处等待", android.widget.Toast.LENGTH_SHORT).show()
+    override fun onStop() {
+        locator.stop()
+        super.onStop()
     }
 
     @Composable private fun Home(theme: Int, changeTheme: (Int) -> Unit) {
@@ -206,22 +198,34 @@ class MainActivity : ComponentActivity() {
         fun authorize(notifyNeeded: Boolean = true, action: () -> Unit) {
             needNotice = notifyNeeded
             pending = action
-            if (!precise()) authPrompt = true else if (notifyNeeded) notifications() else authorized()
+            if (!permissionGranted()) authPrompt = true else if (notifyNeeded) notifications() else authorized()
         }
-        if (authPrompt) Confirm("记录和跟随需要精确位置。锁屏期间通过前台服务持续定位，通知用于控制记录及路线提醒。",
+        val settings = rememberLauncherForActivityResult(StartActivityForResult()) {
+            if (pending != null) {
+                if (!permissionGranted() || !androidx.core.location.LocationManagerCompat.isLocationEnabled(gps) ||
+                    needNotice && !gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    pending = null
+                    message = "定位或权限仍未开启，可以继续浏览地图"
+                } else if (needNotice) notifications() else authorized()
+            }
+        }
+        if (authPrompt) Confirm(if (needNotice)
+            "记录和跟随需要精确位置。锁屏期间通过前台服务持续定位，通知用于控制记录及路线提醒。"
+            else "定位用于在地图上找到你。允许大致位置即可查看附近区域，精确位置可提高准确度。",
             { authPrompt = false; pending = null }) {
             authPrompt = false
             permissions.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
         }
-        if (requestGps) Confirm("GPS 已关闭。打开定位设置后，请返回轻迹重新操作。",
-            { requestGps = false }) {
+        if (requestGps) Confirm("系统定位未开启。是否前往设置？开启后返回将自动重试。",
+            { requestGps = false; pending = null }) {
             requestGps = false
-            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            settings.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
         }
-        if (requestSettings) Confirm("未获精确定位权限。仍可浏览和管理轨迹，是否打开应用设置？",
-            { requestSettings = false }) {
+        if (requestSettings) Confirm(if (needNotice) "记录和跟随需要精确位置，是否打开应用设置？"
+            else "地图定位需要位置权限，是否打开应用设置？",
+            { requestSettings = false; pending = null }) {
             requestSettings = false
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + packageName).toUri()))
+            settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + packageName).toUri()))
         }
 
         val importer = rememberLauncherForActivityResult(OpenDocument()) { external = it }
@@ -333,7 +337,12 @@ class MainActivity : ComponentActivity() {
                             }
                         })
                     }
-                    tab == 0 -> Dashboard(sessions, region, { authorize(false) { locateOnce() } }, { tab = 2 },
+                    tab == 0 -> Dashboard(sessions, region, locator, {
+                        authorize(false) {
+                            locator.start(precise(), sessions.interval > 0)
+                            locator.serviceFix(sessions.fix)
+                        }
+                    }, { tab = 2 },
                         { authorize { sessions.record() } }, {
                             if (d != null) confirm("结束记录？轨迹将保留在本机，待你保存。") { sessions.finish(d.id) }
                         }, { dialog = "保存" }, {
@@ -400,4 +409,4 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-const val PRIVACY = "轻迹在记录和跟随期间使用 GPS，锁屏后继续定位。轨迹保存在本机。默认离线。选择在线图源并授权后，首页会向所选服务请求地图，可能暴露大致位置。高德 SDK 会处理设备信息和地图坐标。可切回离线地图并删除图源授权。卸载会清除私有数据，请提前导出 GPX。导出或分享的文件含位置和时间，请谨慎选择接收方。户外请结合实地环境判断，勿将轨迹作为唯一安全依据。"
+const val PRIVACY = "点击定位时，轻迹会读取近期位置并请求系统定位。系统可能使用网络辅助定位。记录和跟随期间使用 GPS，锁屏后继续定位。轨迹保存在本机。底图默认离线。选择在线图源并授权后，首页会向所选服务请求地图，可能暴露大致位置。高德 SDK 会处理设备信息和地图坐标。可切回离线地图并删除图源授权。卸载会清除私有数据，请提前导出 GPX。导出或分享的文件含位置和时间，请谨慎选择接收方。户外请结合实地环境判断，勿将轨迹作为唯一安全依据。"

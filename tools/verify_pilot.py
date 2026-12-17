@@ -32,7 +32,7 @@ def verify_apk(abi):
     run(apk, "zipalign", "-c", "-P", "16", "4")
     manifest = run(apk, "aapt", "dump", "badging")
     check("package: name='he.traillite.pilot'" in manifest, "Unexpected application ID")
-    check("versionName='0.4.0-rc1'" in manifest and "versionCode='4'" in manifest, "Unexpected release")
+    check("versionName='0.4.1-rc1'" in manifest and "versionCode='5'" in manifest, "Unexpected release")
     check("application-debuggable" not in manifest, "Release is debuggable")
     check("sdkVersion:'26'" in manifest and "targetSdkVersion:'35'" in manifest, "SDK mismatch")
     check("launchable-activity: name='he.traillite.MainActivity'" in manifest, "Missing launcher")
@@ -62,7 +62,7 @@ for variant in ("debug", "release"):
 results = list((base / "test-results/testDebugUnitTest").glob("TEST-*.xml"))
 suites = [ET.parse(p).getroot() for p in results]
 names = {r.attrib["name"].split(".")[-1] for r in suites}
-check({"DeviceTest", "LayoutTest", "TrailTest", "AreaTest", "MapSourcesTest", "CommunityTest"} <= names, "Missing test suites")
+check({"DeviceTest", "LayoutTest", "TrailTest", "AreaTest", "MapSourcesTest", "CommunityTest", "MapLocatorTest"} <= names, "Missing test suites")
 total = 0
 for suite in suites:
     cases = suite.findall("testcase")

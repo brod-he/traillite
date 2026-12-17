@@ -64,12 +64,18 @@ private fun Metrics(values: List<Pair<String, String>>) {
 }
 
 @Composable
-fun Dashboard(s: Sessions, region: Region?, locate: () -> Unit, maps: () -> Unit,
+fun Dashboard(s: Sessions, region: Region?, locator: MapLocator, locate: () -> Unit, maps: () -> Unit,
               record: () -> Unit, end: () -> Unit, save: () -> Unit, discard: () -> Unit) {
     var tick by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) { while (true) { tick = SystemClock.elapsedRealtime(); delay(1000) } }
     val d = s.draft
     val pt = s.fix
+    DisposableEffect(locator) { onDispose { locator.stop() } }
+    LaunchedEffect(pt) { locator.serviceFix(pt) }
+    val position = locator.display(pt, tick)
+    val mapPoint = position?.fix
+    val mapOld = position?.cached == true || (mapPoint != null && tick - mapPoint.at > 10_000)
+    val mapFailure = locator.failure
     val waitingSince = remember(s.active) { SystemClock.elapsedRealtime() }
     val old = pt != null && tick - pt.at > 10000
     val parts = d?.segments.orEmpty()
@@ -109,7 +115,7 @@ fun Dashboard(s: Sessions, region: Region?, locate: () -> Unit, maps: () -> Unit
                 route != null -> 275.dp
                 else -> 171.dp
             }).coerceAtLeast(215.dp)).padding(horizontal = 12.dp),
-                parts, route?.segment, pt, region, route, locate, old, route?.marks.orEmpty() + d?.marks.orEmpty())
+                parts, route?.segment, mapPoint, region, route, locate, mapOld, route?.marks.orEmpty() + d?.marks.orEmpty(), locator.requestId)
             Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                 if (route != null) {
                     val guide = s.guidance
@@ -138,13 +144,24 @@ fun Dashboard(s: Sessions, region: Region?, locate: () -> Unit, maps: () -> Unit
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.LocationOn, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(6.dp))
-                    Text(when {
-                    pt == null && s.active && tick - waitingSince >= 30000 -> "尚未定位，请检查定位设置并移至开阔处"
-                    pt == null && s.active -> "等待 GPS · 请在开阔处定位"
-                    pt == null -> "点右侧定位，或在「轨迹」中导入路线"
-                    old -> "位置已过期 · " + date(pt.point.utc ?: System.currentTimeMillis(), "HH:mm:ss")
-                    else -> "%.5f, %.5f  ·  ±%.0f m".format(pt.point.lat, pt.point.lon, pt.accuracy)
-                }, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+                    val hint = when {
+                        mapFailure != null -> mapFailure
+                        mapPoint == null && locator.searching -> "正在定位 · 等待系统位置，请移至开阔处"
+                        mapPoint == null && s.active && tick - waitingSince >= 30000 -> "尚未定位，请检查定位设置并移至开阔处"
+                        mapPoint == null && s.active -> "等待 GPS · 请在开阔处定位"
+                        mapPoint == null -> "点右侧定位，或在「轨迹」中导入路线"
+                        mapOld -> (if (position.cached) "上次位置" else "位置已过期") +
+                            " · " + date(mapPoint.point.utc ?: System.currentTimeMillis(), "HH:mm:ss") +
+                            (if (locator.searching) " · 正在更新" else "")
+                        else -> position.label + " · ±%.0f m".format(mapPoint.accuracy) +
+                            when {
+                                locator.searching -> " · 正在提升精度"
+                                mapPoint.accuracy > 100 -> " · 仅供参考"
+                                else -> " · %.5f, %.5f".format(mapPoint.point.lat, mapPoint.point.lon)
+                            }
+                    }
+                    Text(hint, Modifier.weight(1f).padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+                    if (mapFailure != null) TextButton({ locate() }) { Text("重试定位") }
                 }
                 if (d != null) {
                     val duration = s.totalMillis(tick)

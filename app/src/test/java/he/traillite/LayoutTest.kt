@@ -62,6 +62,33 @@ class LayoutTest {
         Assert.assertFalse(app.atlas.online)
     }
 
+    @Test fun retryAfterTimeoutDisplaysNewPosition() {
+        val app = RuntimeEnvironment.getApplication() as TrailApp
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(
+            android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val manager = screen.activity.getSystemService(android.location.LocationManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        shadow.setLocationEnabled(true)
+        shadow.setProviderEnabled("gps", true)
+        screen.onNodeWithText("同意并进入").performClick()
+        screen.onNodeWithContentDescription("定位并居中").performClick()
+        val loop = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        loop.idleFor(31, java.util.concurrent.TimeUnit.SECONDS)
+        screen.onNodeWithText("重试定位").assertIsDisplayed().performClick()
+        screen.runOnIdle {
+            shadow.simulateLocation(android.location.Location("gps").apply {
+                latitude = 30.5728
+                longitude = 104.0665
+                accuracy = 8f
+                time = System.currentTimeMillis()
+                elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+            })
+        }
+        screen.onNodeWithText("重试定位").assertDoesNotExist()
+        screen.onNodeWithText("30.57280", substring = true).assertIsDisplayed()
+        capture("07-location")
+    }
+
     @Test fun walkthrough() {
         val app = RuntimeEnvironment.getApplication() as TrailApp
         val demo = File("../samples/walk.gpx").inputStream().use { Gpx.read(it).single() }

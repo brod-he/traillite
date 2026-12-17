@@ -18,6 +18,69 @@ import java.io.File
 class DeviceTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
 
+    @Test fun locateButtonShowsNetworkThenCentersOnAccurateGps() {
+        val app = RuntimeEnvironment.getApplication() as TrailApp
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(
+            android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        val manager = screen.activity.getSystemService(android.location.LocationManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        shadow.setLocationEnabled(true)
+        shadow.setProviderEnabled("gps", true)
+        shadow.setProviderEnabled("network", true)
+        screen.onNodeWithText("同意并进入").performClick()
+        screen.onNodeWithContentDescription("定位并居中").performClick()
+        screen.onNodeWithText("正在定位", substring = true).assertExists()
+        fun send(provider: String, metres: Float, lat: Double) {
+            screen.runOnIdle {
+                shadow.simulateLocation(android.location.Location(provider).apply {
+                    latitude = lat
+                    longitude = 104.0665
+                    accuracy = metres
+                    time = System.currentTimeMillis()
+                    elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+                })
+            }
+        }
+        send("network", 220f, 30.55)
+        screen.onNodeWithText("网络定位", substring = true).assertExists()
+        send("gps", 5f, 30.5728)
+        screen.onNodeWithText("30.57280", substring = true).assertExists()
+        screen.waitForIdle()
+        val bounds = requireNotNull(app.atlas.view).first
+        val camera = World((bounds.west+bounds.east)/2, (bounds.north+bounds.south)/2).point()
+        assertTrue(camera.distance(Point(30.5728,104.0665)) < 1.0)
+        assertTrue(manager.allProviders.all { shadow.getLocationRequests(it).isEmpty() })
+        assertNull(app.sessions.fix)
+    }
+
+    @Test fun coarseLocationResumesAfterSettingsAndStopsOnTabChange() {
+        val app = RuntimeEnvironment.getApplication() as TrailApp
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        org.robolectric.Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val activity = screen.activity
+        val manager = activity.getSystemService(android.location.LocationManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(manager)
+        shadow.setLocationEnabled(false)
+        screen.onNodeWithText("同意并进入").performClick()
+        screen.onNodeWithContentDescription("定位并居中").performClick()
+        screen.onNodeWithText("系统定位未开启", substring = true).assertExists()
+        screen.onNodeWithText("确认").performClick()
+        screen.runOnIdle {
+            val parent = org.robolectric.Shadows.shadowOf(activity)
+            val intent = parent.nextStartedActivityForResult.intent
+            assertEquals(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS, intent.action)
+            shadow.setLocationEnabled(true)
+            shadow.setProviderEnabled("network", true)
+            parent.receiveResult(intent, android.app.Activity.RESULT_CANCELED, null)
+        }
+        screen.onNodeWithText("正在定位", substring = true).assertExists()
+        assertTrue(shadow.getLocationRequests("gps").isEmpty())
+        assertEquals(1, shadow.getLocationRequests("network").size)
+        screen.onNodeWithText("轨迹").performClick()
+        screen.waitForIdle()
+        assertTrue(manager.allProviders.all { shadow.getLocationRequests(it).isEmpty() })
+    }
+
     @Test fun firstLaunchAndNavigation() {
         screen.onNodeWithText("欢迎使用轻迹").assertIsDisplayed()
         screen.onNodeWithText("同意并进入").performClick()
