@@ -69,6 +69,8 @@ object Gpx {
         private val text = StringBuilder()
         private var name = ""
         private var count = 0
+        private var markName = ""
+        private val marks = mutableListOf<Waypoint>()
         private var namespace = ""
         private var segments = mutableListOf<Segment>()
         private var points = mutableListOf<Point>()
@@ -90,6 +92,12 @@ object Gpx {
             when (path.joinToString("/")) {
                 "gpx/trk" -> { name = fallback; segments = mutableListOf() }
                 "gpx/trk/trkseg" -> points = mutableListOf()
+                "gpx/wpt" -> {
+                    require(marks.size < 2000) { "文件中的航点超过 2,000 个" }
+                    markName = "航点 " + (marks.size + 1)
+                    point = Point(requireNotNull(attrs.getValue("lat")).toDouble(),
+                        requireNotNull(attrs.getValue("lon")).toDouble())
+                }
                 "gpx/trk/trkseg/trkpt" -> {
                     require(++count <= POINT_LIMIT) { "超过 100,000 个轨迹点" }
                     try {
@@ -110,13 +118,15 @@ object Gpx {
             val value = text.toString().trim()
             when (path.joinToString("/")) {
                 "gpx/trk/name" -> if (value.isNotBlank()) name = value
-                "gpx/trk/trkseg/trkpt/ele" ->
+                "gpx/wpt/name" -> if (value.isNotBlank()) markName = value
+                "gpx/wpt" -> marks.add(Waypoint(markName, point))
+                "gpx/wpt/ele", "gpx/trk/trkseg/trkpt/ele" ->
                     point = point.copy(elevation = value.toDoubleOrNull()?.takeIf { it.isFinite() })
-                "gpx/trk/trkseg/trkpt/time" ->
+                "gpx/wpt/time", "gpx/trk/trkseg/trkpt/time" ->
                     point = point.copy(utc = runCatching { OffsetDateTime.parse(value).toInstant().toEpochMilli() }.getOrNull())
                 "gpx/trk/trkseg/trkpt" -> points.add(point)
                 "gpx/trk/trkseg" -> if (points.isNotEmpty()) segments.add(points)
-                "gpx/trk" -> if (segments.isNotEmpty()) result.add(Trail(name, segments))
+                "gpx/trk" -> if (segments.isNotEmpty()) result.add(Trail(name, segments, marks))
             }
             path.removeAt(path.lastIndex)
             text.setLength(0)
@@ -124,14 +134,24 @@ object Gpx {
     }
 
     // GPX coordinates are XML decimals, which do not allow exponent notation.
-    private fun decimal(value: Double) = java.math.BigDecimal.valueOf(value).toPlainString()
+    private fun decimal(value: Double): String {
+        val encoded = value.toString()
+        return if ('E' in encoded) java.math.BigDecimal.valueOf(value).toPlainString() else encoded
+    }
 
+    private fun escape(name: String) = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     fun write(trail: Trail, output: OutputStream) {
-        val name = trail.name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         val out = output.bufferedWriter(Charsets.UTF_8)
         out.write("""<?xml version="1.0" encoding="UTF-8"?>""")
-        out.write("""<gpx xmlns="http://www.topografix.com/GPX/1/1" creator="TrailLite" version="1.1"><trk><name>""")
-        out.write(name)
+        out.write("""<gpx xmlns="http://www.topografix.com/GPX/1/1" creator="TrailLite" version="1.1">""")
+        for ((label, p) in trail.marks) {
+            out.write("<wpt lat=\"" + decimal(p.lat) + "\" lon=\"" + decimal(p.lon) + "\">")
+            p.elevation?.let { out.write("<ele>" + decimal(it) + "</ele>") }
+            p.utc?.let { out.write("<time>" + Instant.ofEpochMilli(it) + "</time>") }
+            out.write("<name>" + escape(label) + "</name></wpt>\n")
+        }
+        out.write("<trk><name>")
+        out.write(escape(trail.name))
         out.write("</name>")
         for (segment in trail.segments) {
             out.write("<trkseg>")

@@ -1,47 +1,41 @@
 # 轻迹 TrailLite
 
-Android 户外轨迹工具，首个开发版本 `0.1.0-dev`。当前开发包只读本地地图，未声明网络、后台定位或全盘存储权限。**仅供开发测试，请勿作为唯一户外导航或安全保障。**
+Android 户外轨迹工具。当前版本 `0.2.0-rc1` 供小范围安装验收，支持 Android 8.0 及以上，目标 API 35。请携带独立的导航和应急装备。
 
-- [产品范围与验收口径](docs/requirements/v1.1/PRD.md)
-- [验收模板](docs/requirements/v1.1/acceptance.csv)
-- [合成环线 GPX](samples/walk.gpx)
+[安装与验收](docs/PILOT.md) · [需求归档](docs/requirements/README.md) · [产品需求](docs/requirements/v1.1/PRD.md) · [验收模板](docs/requirements/v1.1/acceptance.csv) · [地图与依赖声明](docs/NOTICE.md)
 
-## 本地构建
+## 当前能力
 
-安装 JDK 21、Android SDK Platform 35、Build Tools 35.0.0、Platform Tools。通过 `ANDROID_HOME` 或未跟踪的 `local.properties` 中的 `sdk.dir` 指向 SDK。首次构建需能访问 Gradle 分发站点、Google Maven 和 Maven Central。工程使用 Gradle Wrapper 8.11.1、AGP 8.9.2、Kotlin 2.1.20、Compose。最低 API 26，目标 API 35，包名暂定 `he.traillite`。
+- 地图可平移、缩放、回中，显示定位精度。内置 Natural Earth 地理概览，支持多份本地栅格 MBTiles。默认关闭在线地图，用户确认后可用 OpenStreetMap 交互浏览并清理缓存。
+- 记录使用定位前台服务，支持省电采样、通知暂停与继续、航点、分段和草稿恢复。总时长包含暂停，有效时长排除暂停。运行时使用系统单调时钟，跨进程继续草稿时用设备时间估算中断间隔。
+- 轨迹库区分实录与导入，可按名称、活动类型或备注检索。详情显示海拔剖面、速度和航点。支持 GPX 预览、选择轨迹、导出和系统分享。
+- 单段跟随支持线路进度、偏离、回线、反向与到达提示。跟随和记录可独立启停。跟随不提供路况、自动规划或救援服务。
 
-从仓库根目录执行以下命令。已配置的这台开发机可先执行 `source /workspace/android/env`。其他机器使用自身的 JDK 与 SDK。
+## 构建与测试
+
+使用 JDK 21、Android SDK Platform 35、Build Tools 35.0.0 和 Platform Tools，将 `ANDROID_HOME` 指向 SDK。首次构建需要访问 Gradle、Google Maven 和 Maven Central。已缓存依赖可加 `--offline`。
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug lintDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb push samples/waypoints.gpx /sdcard/Download/waypoints.gpx
 ```
 
-首次构建成功后可加 `--offline` 复验。JVM 测试包含约 190 MiB 的 Robolectric Android 15 测试依赖，不进入 APK。测试报告见 `app/build/reports/tests/testDebugUnitTest/index.html`。连接已开启调试的测试设备后可执行以下命令。
+安装 Pillow 后可用 `python tools/fixture.py grid.mbtiles` 生成合成测试网格，目标路径应为空。用 `adb push grid.mbtiles /sdcard/Download/` 传入测试机。JVM 测试报告在 `app/build/reports/tests/testDebugUnitTest/index.html`，界面测试截图在 `app/build/reports/screens/`。
+
+### 独立验收包
+
+调试包名为 `he.traillite`，验收包名为 `he.traillite.pilot`，两者数据隔离。用环境变量 `TRAIL_PILOT_KEYSTORE` 和 `TRAIL_PILOT_PASS_FILE` 分别指向仓库外的密钥库和口令文件，别名为 `pilot`，私钥和密钥库使用相同口令。未设置时 Release 产物未签名。两份文件都需要安全备份，勿纳入仓库或分发包。
 
 ```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb push samples/walk.gpx /sdcard/Download/walk.gpx
+./gradlew clean assembleRelease testDebugUnitTest lintDebug lintRelease
+python tools/verify_pilot.py
 ```
 
-调试密钥由本机生成。更换机器、密钥不同的 APK 可能无法覆盖安装。卸载前请先导出要保留的本地轨迹。
+签名包位于 `app/build/outputs/apk/release/app-release.apk`。发布前核对证书指纹，按版本私存 `app/build/outputs/mapping/release/mapping.txt` 以便还原混淆堆栈。验证脚本检查签名、对齐、清单、大小、测试和 Lint。真机检查见[验收指南](docs/PILOT.md)。
 
-## 试用路径
+### 地图服务
 
-1. 首次进入阅读隐私说明。无需授予定位即可打开“轨迹 → 导入 GPX”，选择示例，预览 11 个点、1 段和海拔数据，保存后编辑名称、导出并重新导入。样例是合成数据，不能用作实地路线。
-2. 在“设置 → 选择离线包”导入可信、合法的栅格 MBTiles。当前支持一个 TMS 行号的 PNG、JPEG 或 WebP 包，需有 metadata 和 tiles 表。无包或当前级别无瓦片时显示坐标网格；缺底图时仍可浏览轨迹。手拖平移、双指或按钮缩放、◎ 回中。
-3. 在户外开阔处打开系统定位，从地图开始记录。允许精确定位，等待有效点。移动、暂停、继续、结束，检查草稿和分段，再保存到轨迹库。强制停止后重新打开可处理已提交的草稿。
-4. 对一条已知安全的真实路线选择“开始跟随”，多段时选择一段。蓝色虚线为参考路线，橙色实线为另行启动的记录。退出跟随不会结束记录。拒绝通知时锁屏提醒可能不可见。不要为测试偏航进入危险区域。
+验收包未配置区域下载服务。只有获得批量下载、存储和展示授权后，才可通过 Gradle 属性 `trailLicensedHost` 和 `trailLicensedCredit` 指定 HTTPS 主机名及署名。接口使用 XYZ 路径 `/{z}/{x}/{y}.png`。配置会编入 APK，不得包含密钥。接入后需另验授权区域、坐标基准、限流、断点恢复和存储。禁止将 OpenStreetMap 公共瓦片服务用于区域下载。
 
-## 实现和验证边界
-
-| 模块 | 当前实现 | 后续工作 |
-|---|---|---|
-| 记录 | Android LocationManager、定位前台服务、暂停断段、通知控制、SQLite 逐点提交 | 真机锁屏 1 小时、厂商省电策略、异常重试和 4/6 小时功耗基线 |
-| 轨迹库 | 私有 GPX、SQLite 索引与草稿、名称/类型/备注、删除、SAF 导入导出、临时只读分享 | 损坏库重建、孤立文件回收、长轨迹压力测试、跨应用兼容 |
-| 地图 | Compose Canvas、Web Mercator、本地单包离线浏览、署名、缩放与位置精度 | 确认首发地区、地图许可和坐标转换后接入在线图源、区域下载、校验、续传及多包管理 |
-| 跟随 | 线段投影、沿线距离、偏航分级与回线、弱定位、反向与到达提醒 | 复杂交叉口匹配、超长路线索引、阈值实测和系统音振控制 |
-| 质量 | JUnit 核心规则、Robolectric 界面/存储/会话模拟、Android Lint | 真实 GPS、锁屏通知、旋转与权限撤销、兼容性矩阵、性能、灰度及签名发布 |
-
-核心实现在 `app/src/main/java/he/traillite/`。测试在 `app/src/test/java/he/traillite/`，使用合成定位和本地数据库。应用层使用平台 SQLiteOpenHelper 和协程串行处理定位指令。草稿点保存在 SQLite，提交时写临时 GPX、读回校验并改名，再用数据库事务提交索引和移除草稿。GPX 导入上限为 50,000,000 字节和 100,000 点，当前保存校验使用相同限制。所有数据留在本机，外部副本由用户管理。
-
-本次工作按 v1.1 评审建议启动。模拟测试结果与发布验收分开记录，需求归档中的决策和验收状态保持原样。
+代码位于 `app/src/main/java/he/traillite/`。测试使用合成位置、临时数据库和本地瓦片，无法证明真实山路通行、供应商可用性、锁屏存活或续航。

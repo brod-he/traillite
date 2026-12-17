@@ -119,4 +119,44 @@ class TrailTest {
         }
         assertEquals(Guidance.ON, f.update(fix(22000, 800).copy(bearing = 90f), 22000).state)
     }
+
+    @Test fun crossingDoesNotJumpBetweenBranches() {
+        val crossed = listOf(p(-100,-100), p(100,100), p(-100,100), p(100,-100))
+        val first = Follower(crossed)
+        assertEquals(Guidance.AMBIGUOUS, first.update(fix(0,0),0).state)
+        assertNull(first.progress.remaining)
+        val second = Follower(crossed)
+        val before = second.update(fix(0,-20,-20),0).remaining!!
+        val after = second.update(fix(2000,1,-1),2000).remaining!!
+        assertEquals(28.3, before - after, 2.0)
+    }
+
+    @Test fun waypointRoundTripPreservesNameAndTime() {
+        val mark = Waypoint("垭口 <A> & 水源", Point(30.2,111.4,300.0,10000000))
+        val trail = Trail("点位", listOf(listOf(p(1),p(2))), listOf(mark))
+        val bytes = ByteArrayOutputStream()
+        Gpx.write(trail, bytes)
+        assertEquals(trail, Gpx.read(bytes.toByteArray().inputStream()).single())
+    }
+
+    @Test fun twoKilometreRecordingAndExport() {
+        val rec = Recorder()
+        val parts = mutableListOf<MutableList<Point>>()
+        fun supply(at: Long, x: Int) {
+            val added = rec.accept(fix(at,x), at) ?: return
+            if (added.newSegment) parts.add(mutableListOf())
+            parts.last().add(added.point)
+        }
+        for (i in 0..100) supply(i * 5000L, i * 10)
+        rec.pause(true)
+        supply(505000, 1100)
+        rec.pause(false)
+        for (i in 0..100) supply(510000 + i * 5000L, 1200 + i * 10)
+        val bytes = ByteArrayOutputStream()
+        Gpx.write(Trail("两公里", parts), bytes)
+        val roundTrip = Gpx.read(bytes.toByteArray().inputStream()).single()
+        assertEquals(202, roundTrip.count)
+        assertEquals(2, roundTrip.segments.size)
+        assertEquals(2000.0, roundTrip.metres, 0.1)
+    }
 }

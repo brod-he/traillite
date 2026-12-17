@@ -4,6 +4,13 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20'
 }
 
+def pilotKeystore = System.getenv("TRAIL_PILOT_KEYSTORE")
+def pilotPass = System.getenv("TRAIL_PILOT_PASS_FILE")
+def tileHost = providers.gradleProperty("trailLicensedHost").getOrElse("")
+def tileCredit = providers.gradleProperty("trailLicensedCredit").getOrElse("")
+if (tileHost && (!(tileHost ==~ /[a-z0-9.-]+/) || tileHost.endsWith("openstreetmap.org") || !tileCredit.trim())) {
+    throw new GradleException("Provide a licensed HTTPS tile host and its attribution.")
+}
 android {
     namespace 'he.traillite'
     compileSdk 35
@@ -11,10 +18,34 @@ android {
         applicationId 'he.traillite'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0-dev'
+        versionCode 2
+        versionName '0.2.0-rc1'
+        buildConfigField "String", "TILE_HOST", groovy.json.JsonOutput.toJson(tileHost)
+        buildConfigField "String", "TILE_CREDIT", groovy.json.JsonOutput.toJson(tileCredit)
     }
-    buildFeatures { compose true }
+    signingConfigs {
+        pilot {
+            if (pilotKeystore && pilotPass) {
+                storeFile file(pilotKeystore)
+                keyAlias 'pilot'
+                storePassword file(pilotPass).text.trim()
+                keyPassword storePassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            applicationIdSuffix '.pilot'
+            if (pilotKeystore && pilotPass) signingConfig signingConfigs.pilot
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
     testOptions { unitTests.includeAndroidResources = true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -28,6 +59,9 @@ dependencies {
     implementation platform('androidx.compose:compose-bom:2025.04.01')
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.material:material-icons-core:1.7.8'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.work:work-runtime-ktx:2.10.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
     testImplementation 'androidx.compose.ui:ui-test-junit4'
@@ -45,4 +79,4 @@ tasks.withType(Test).configureEach {
         systemProperty 'robolectric.dependency.dir', configurations.robolectricSdk.singleFile.parent
     }
 }
-tasks.withType(Test).configureEach { inputs.file(rootProject.file("samples/walk.gpx")) }
+tasks.withType(Test).configureEach { inputs.dir(rootProject.file("samples")) }

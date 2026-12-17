@@ -26,7 +26,7 @@ class DeviceTest {
         screen.onNodeWithText("导入 GPX").assertExists()
         screen.onNodeWithText("设置").performClick()
         screen.onNodeWithText("选择离线包").assertExists()
-        screen.onNodeWithText("深色").performClick()
+        screen.onNodeWithText("深色").performScrollTo().performClick()
         screen.onNodeWithText("地图").performClick()
         screen.onNodeWithText("离线地图").assertExists()
     }
@@ -38,15 +38,20 @@ class DeviceTest {
         val second = Point(31.001, 122.0, null, 6000L)
         Library(context).use { db ->
             db.create("test", 5000L)
-            db.append("test", Sample(first, true, 0.0), 5000L)
-            db.append("test", Sample(second, true, 0.0), 6000L)
+            db.mark("test", Waypoint("水源", first))
+            db.append("test", Sample(first, true, 0.0), 5000L, 0, 0)
+            db.append("test", Sample(second, true, 0.0), 6000L, 830, 1000)
         }
         Library(context).use { db ->
             val restored = requireNotNull(db.draft())
             assertEquals(listOf(listOf(first), listOf(second)), restored.segments)
-            val trail = Trail("测试", restored.segments)
+            assertEquals("水源", restored.marks.single().name)
+            val trail = Trail("测试", restored.segments, restored.marks)
             val entry = db.save(trail, "徒步", "", restored)
             assertNull(db.draft())
+            assertEquals(1000L, entry.duration)
+            assertEquals(830L, entry.active)
+            assertThrows(IllegalStateException::class.java) { db.save(trail.copy(name = "重复"), "徒步", "", restored) }
             assertEquals(trail, db.open(entry))
             assertEquals(0.0, entry.metres, 0.0)
             db.edit(entry.copy(name = "山路"))
@@ -85,7 +90,7 @@ class DeviceTest {
         assertEquals(3, atlas.load()!!.zoom)
         assertNotNull(atlas.read(Tile(3,4,2)))
         assertNull(atlas.read(Tile(3,4,5)))
-        atlas.delete()
+        atlas.delete("region.mbtiles")
         assertNull(atlas.load())
     }
 
@@ -119,6 +124,11 @@ class DeviceTest {
         until { sessions.draft!!.segments.size == 1 }
         screen.runOnIdle { sessions.pause(id, true) }
         until { sessions.paused }
+        val beforeActive = sessions.activeMillis()
+        val beforeTotal = sessions.totalMillis()
+        looper.idleFor(3000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertEquals(beforeActive, sessions.activeMillis())
+        assertTrue(sessions.totalMillis() >= beforeTotal + 3000)
         screen.runOnIdle { supply(Point(31.0, 122.002)) }
         until { sessions.guidance.state == Guidance.FAR }
         assertEquals(1, sessions.draft!!.segments.single().size)
@@ -133,6 +143,7 @@ class DeviceTest {
         until { sessions.draft!!.segments.size == 2 }
         screen.runOnIdle { sessions.finish(id) }
         until { !sessions.active }
+        assertEquals(sessions.draft!!.total, app.library.draft()!!.total)
         assertEquals(2, app.library.draft()!!.segments.size)
         assertEquals(line, app.library.open(reference).segments.single())
     }

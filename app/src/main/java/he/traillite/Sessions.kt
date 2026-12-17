@@ -19,7 +19,7 @@ class TrailApp : Application() {
     val sessions by lazy { Sessions(this) }
 }
 
-data class Route(val entry: Entry, val segment: Segment, val engine: Follower = Follower(segment))
+data class Route(val entry: Entry, val segment: Segment, val marks: List<Waypoint> = emptyList(), val engine: Follower = Follower(segment))
 
 class Sessions(private val app: TrailApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -29,8 +29,11 @@ class Sessions(private val app: TrailApp) {
     private val library get() = app.library
     private var savingPower = false
     private var activeAnchor = 0L
-    fun activeMillis(): Long = (draft?.active ?: 0L) + if (recording && !paused)
-        (SystemClock.elapsedRealtime() - activeAnchor).coerceAtLeast(0) else 0L
+    fun totalMillis(tick: Long = SystemClock.elapsedRealtime()): Long = (draft?.total ?: 0L) +
+        if (recording) (tick - activeAnchor).coerceAtLeast(0) else 0L
+
+    fun activeMillis(tick: Long = SystemClock.elapsedRealtime()): Long = (draft?.active ?: 0L) + if (recording && !paused)
+        (tick - activeAnchor).coerceAtLeast(0) else 0L
     var draft by mutableStateOf<Draft?>(null)
         private set
     var recording by mutableStateOf(false)
@@ -84,6 +87,10 @@ class Sessions(private val app: TrailApp) {
                 val id = UUID.randomUUID().toString()
                 withContext(Dispatchers.IO) { library.create(id, now) }
                 draft = Draft(id, now, now, emptyList())
+            } else {
+                // Only a gap between sessions needs the wall clock, including after reboot.
+                val d = requireNotNull(draft)
+                draft = d.copy(total = d.total + (now - d.last).coerceAtLeast(0))
             }
             savingPower = app.prefs.getBoolean("eco", false)
             activeAnchor = SystemClock.elapsedRealtime()
@@ -135,6 +142,25 @@ class Sessions(private val app: TrailApp) {
         }
     }
 
+    fun mark(name: String, location: Fix) {
+        val id = draft?.id ?: return
+        queue.trySend {
+            val d = draft ?: return@trySend
+            if (d.id != id || paused || !recording) return@trySend
+            if (d.marks.size >= 2000) {
+                error = "航点数量已达上限"
+                return@trySend
+            }
+            val item = Waypoint(name.trim().ifBlank { "航点 " + (d.marks.size + 1) }, location.point)
+            try {
+                withContext(Dispatchers.IO) { library.mark(id, item) }
+                draft = d.copy(marks = d.marks + item)
+            } catch (_: android.database.SQLException) {
+                error = "航点保存失败，请检查空间"
+            }
+        }
+    }
+
     fun clearSaved(id: String) {
         if (!recording && draft?.id == id) draft = null
     }
@@ -143,15 +169,32 @@ class Sessions(private val app: TrailApp) {
         val d = draft ?: return
         val now = System.currentTimeMillis()
         val tick = SystemClock.elapsedRealtime()
-        val active = d.active + if (recording && !paused) (tick - activeAnchor).coerceAtLeast(0) else 0L
-        withContext(Dispatchers.IO) { library.append(d.id, sample, now, active) }
+        val active = activeMillis(tick)
+        val total = totalMillis(tick)
+        withContext(Dispatchers.IO) {
+            var attempts = 0
+            while (true) {
+                try {
+                    library.append(d.id, sample, now, active, total)
+                    break
+                } catch (e: android.database.sqlite.SQLiteException) {
+                    if (++attempts > 3) throw IllegalStateException("写入失败，已暂停采集。上次保存于 " + date(d.last, "HH:mm:ss"), e)
+                    delay(150L * attempts)
+                }
+            }
+        }
         activeAnchor = tick
         val parts = when {
             sample == null -> d.segments
             sample.newSegment -> d.segments + listOf(listOf(sample.point))
             else -> d.segments.dropLast(1) + listOf(d.segments.last() + sample.point)
         }
-        draft = d.copy(last = now, segments = parts, active = active)
+        draft = d.copy(last = now, segments = parts, active = active, total = total, distance = d.distance + (sample?.delta ?: 0.0))
+    }
+
+    fun processLocation(location: Location) {
+        val sample = runCatching { location.asFix() }.getOrNull()
+        if (sample == null) lost() else locate(sample)
     }
 
     fun locate(new: Fix) {
@@ -180,8 +223,8 @@ class Sessions(private val app: TrailApp) {
     fun tick() {
         queue.trySend {
             val age = SystemClock.elapsedRealtime() - (fix?.at ?: -1)
-            if (age > 10000 && route != null) guidance = route!!.engine.weak()
-            if (recording && System.currentTimeMillis() - (draft?.last ?: 0) >= 15000) checkpoint(null)
+            if ((fix == null || age > 10000) && route != null && guidance.state != Guidance.WAIT) guidance = route!!.engine.weak()
+            if (recording && SystemClock.elapsedRealtime() - activeAnchor >= 15000) checkpoint(null)
             device?.status()
         }
     }
@@ -230,8 +273,8 @@ class GpsService : Service(), LocationListener {
     private fun notification(): Notification {
         val summary = buildList {
             if (sessions.recording) sessions.draft?.let {
-                add(km(it.segments.sumOf { part -> part.metres() }))
-                add(elapsed(System.currentTimeMillis() - it.start))
+                add(km(it.distance))
+                add(elapsed(sessions.totalMillis()))
             }
             if (sessions.route != null) sessions.guidance.remaining?.let { add("剩余 " + km(it)) }
         }.joinToString("  ")
@@ -241,7 +284,7 @@ class GpsService : Service(), LocationListener {
             if (sessions.route != null) add(sessions.guidance.state.title)
         }.joinToString(" · ")
         val builder = NotificationCompat.Builder(this, "gps")
-            .setSmallIcon(R.drawable.trail).setOngoing(true).setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.status).setOngoing(true).setOnlyAlertOnce(true)
             .setContentTitle("轻迹  " + msg).setContentIntent(content)
             .setContentText(summary.ifBlank { "点击查看地图及会话状态" })
         if (sessions.recording) {
@@ -264,6 +307,8 @@ class GpsService : Service(), LocationListener {
             refresh()
         } catch (_: SecurityException) {
             stopSelf()
+        } catch (_: IllegalArgumentException) {
+            stopSelf()
         }
         return START_NOT_STICKY
     }
@@ -281,7 +326,17 @@ class GpsService : Service(), LocationListener {
             stopSelf()
             return
         }
-        if (sessions.interval > 0) gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, sessions.interval, 0f, this)
+        if (sessions.interval > 0) {
+            try {
+                gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, sessions.interval, 0f, this)
+            } catch (_: SecurityException) {
+                stopSelf()
+                return
+            } catch (_: IllegalArgumentException) {
+                stopSelf()
+                return
+            }
+        }
         handler.post(tick)
     }
 
@@ -289,12 +344,14 @@ class GpsService : Service(), LocationListener {
         if (!sessions.active || !notifications.areNotificationsEnabled()) return
         notifications.notify(1, notification())
         if (alert) notifications.notify(2, NotificationCompat.Builder(this, "alerts")
-            .setSmallIcon(R.drawable.trail).setContentTitle(sessions.guidance.state.title)
+            .setSmallIcon(R.drawable.status).setContentTitle(sessions.guidance.state.title)
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE))
             .setContentText("请核对路线及周围环境").setAutoCancel(true).build())
         if (sessions.guidance.state == Guidance.ON) notifications.cancel(2)
     }
 
-    override fun onLocationChanged(location: Location) = sessions.locate(location.asFix())
+    override fun onLocationChanged(location: Location) = sessions.processLocation(location)
     override fun onProviderDisabled(provider: String) = sessions.lost()
     override fun onProviderEnabled(provider: String) {}
     @Deprecated("Legacy Android")

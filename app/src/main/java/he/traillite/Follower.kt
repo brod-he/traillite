@@ -3,7 +3,7 @@ package he.traillite
 import kotlin.math.*
 
 enum class Guidance(val title: String) {
-    WAIT("等待定位"), WEAK("定位不准，暂无法判断"), ON("沿线跟随"), AWAY("偏离路线"),
+    WAIT("等待定位"), AMBIGUOUS("交叉路段，等待确认"), WEAK("定位不准，暂无法判断"), ON("沿线跟随"), AWAY("偏离路线"),
     OFF("已偏航"), FAR("严重偏航"), BACK("可能正在反向跟随"), ARRIVED("已到达终点")
 }
 
@@ -36,7 +36,12 @@ class Follower(private val line: Segment) {
     // Local tangent plane projection. Use the original geodesic segment lengths for progress.
     private data class Projection(val offset: Double, val along: Double, val bearing: Double)
 
-    private fun project(p: Point): Projection {
+    private fun project(fix: Fix): Projection? {
+        val p = fix.point
+        // At crossings, split near-equal candidates by along-route distance.
+        // Prefer continuity, then reliable heading. Never join remote parts of a loop.
+        val tolerance = min(8.0, fix.accuracy.toDouble()).coerceAtLeast(1.0)
+        var alternative: Projection? = null
         var bearing = 0.0
         var best = Double.POSITIVE_INFINITY
         var along = 0.0
@@ -53,14 +58,35 @@ class Follower(private val line: Segment) {
             val fraction = ((x * dx + y * dy) / norm).coerceIn(0.0, 1.0)
             val offset = hypot(x - dx * fraction, y - dy * fraction)
             val s = prefix[i-1] + fraction * (prefix[i] - prefix[i-1])
-            val prior = previous ?: 0.0
-            if (offset < best - 1 || (abs(offset - best) <= 1 && abs(s - prior) < abs(along - prior))) {
+            if (offset < best - tolerance) alternative = null
+            else if (abs(offset-best) <= tolerance && abs(s-along) > 60) {
+                val candidate = if (offset < best) Projection(best,along,bearing)
+                    else Projection(offset,s,Math.toDegrees(atan2(dx,dy)))
+                if (alternative == null || candidate.offset < alternative.offset) alternative = candidate
+            }
+            if (offset < best) {
                 best = offset
                 along = s
                 bearing = Math.toDegrees(atan2(dx, dy))
             }
         }
-        return Projection(best, along, bearing)
+        val nearest = Projection(best, along, bearing)
+        val other = alternative ?: return nearest
+        if (best > 30 || other.offset > min(30.0, best + tolerance) || abs(along-other.along) < 60) return nearest
+        val prior = previous
+        if (prior != null) {
+            val gap = abs(along-prior) - abs(other.along-prior)
+            if (abs(gap) > 25) return if (gap > 0) other else nearest
+        }
+        if (min(along,other.along) <= 20 && max(along,other.along) >= length - 20 && prior == null)
+            return if (other.along < along) other else nearest
+        val heading = fix.bearing
+        if (heading != null && (fix.speed ?: 0f) >= 1f) {
+            val diff = abs(Math.IEEEremainder(heading - bearing, 360.0)) -
+                abs(Math.IEEEremainder(heading - other.bearing, 360.0))
+            if (abs(diff) > 45.0) return if (diff > 0) other else nearest
+        }
+        return null
     }
 
     fun weak(): Progress {
@@ -77,7 +103,13 @@ class Follower(private val line: Segment) {
         if (fix.at - lastAt > 10_000) weak()
         lastAt = fix.at
         if (!fix.valid(now, 30f)) return weak()
-        val (d, s, direction) = project(fix.point)
+        val projection = project(fix)
+        if (projection == null) {
+            weak()
+            progress = Progress(Guidance.AMBIGUOUS, progress.remaining)
+            return progress
+        }
+        val (d, s, direction) = projection
         progress = evaluate(fix, d, s, direction)
         return progress
     }

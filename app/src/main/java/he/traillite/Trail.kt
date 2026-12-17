@@ -20,7 +20,9 @@ typealias Segment = List<Point>
 
 fun Segment.metres(): Double = (1 until size).sumOf { this[it - 1].distance(this[it]) }
 
-data class Trail(val name: String, val segments: List<Segment>) {
+data class Waypoint(val name: String, val point: Point)
+
+data class Trail(val name: String, val segments: List<Segment>, val marks: List<Waypoint> = emptyList()) {
     init { require(segments.isNotEmpty() && segments.all { it.isNotEmpty() }) { "没有轨迹点" } }
     val count get() = segments.sumOf { it.size }
     val metres by lazy { segments.sumOf { it.metres() } }

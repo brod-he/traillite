@@ -1,6 +1,13 @@
 package he.traillite
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,27 +24,69 @@ import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import kotlin.math.*
 
+private class Places(context: android.content.Context) {
+    private val cities = context.resources.openRawResource(R.raw.places).bufferedReader().useLines { lines ->
+        lines.map {
+            val (x, y, title) = it.split('\t')
+            World(x.toDouble(), y.toDouble()) to title
+        }.toList()
+    }
+
+    fun paint(canvas: android.graphics.Canvas, center: World, span: Double, dp: Float, dark: Boolean) {
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 12 * dp
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+        val ink = if (dark) 0xFFFFFFFF.toInt() else 0xFF31594F.toInt()
+        val halo = if (dark) 0xCC213C32.toInt() else 0xDDFAFFF5.toInt()
+        val occupied = mutableListOf<android.graphics.RectF>()
+        val width = canvas.clipBounds.width()
+        val height = canvas.clipBounds.height()
+        for ((loc, title) in cities) {
+            val x = width/2 + (Math.IEEEremainder(loc.x - center.x, 1.0) * span).toFloat()
+            val y = height/2 + ((loc.y - center.y) * span).toFloat()
+            if (x < 22*dp || x > width-22*dp || y < 22*dp || y > height-45*dp) continue
+            val r = paint.measureText(title)/2 + 15*dp
+            val bounds = android.graphics.RectF(x-r,y-12*dp,x+r,y+33*dp)
+            if (occupied.any { android.graphics.RectF.intersects(it,bounds) }) continue
+            occupied += bounds
+            paint.color = halo
+            paint.style = android.graphics.Paint.Style.STROKE
+            paint.strokeWidth = 3*dp
+            canvas.drawText(title,x,y+17*dp,paint)
+            canvas.drawCircle(x,y,3*dp,paint)
+            paint.style = android.graphics.Paint.Style.FILL
+            paint.color = ink
+            canvas.drawCircle(x,y,2.5f*dp,paint)
+            canvas.drawText(title,x,y+17*dp,paint)
+        }
+    }
+}
+
 private fun fit(parts: List<Segment>): Pair<World, Int> {
-    var left = 1.0
-    var right = 0.0
+    val origin = parts.first().first().world().x
+    var left = Double.POSITIVE_INFINITY
+    var right = Double.NEGATIVE_INFINITY
     var top = 1.0
     var bottom = 0.0
     for (part in parts) for (pt in part) {
         val w = pt.world()
-        left = min(left, w.x)
-        right = max(right, w.x)
+        val x = origin + Math.IEEEremainder(w.x - origin, 1.0)
+        left = min(left, x)
+        right = max(right, x)
         top = min(top, w.y)
         bottom = max(bottom, w.y)
     }
     val span = max(right - left, bottom - top)
     return World((left+right)/2, (top+bottom)/2) to
-        floor(log2(0.60 / max(0.00001, span))).toInt().coerceIn(0, 16)
+        floor(log2(0.72 / max(0.00001, span))).toInt().coerceIn(0, 16)
 }
 
 @Composable
 fun TrailMap(
     modifier: Modifier, lines: List<Segment>, reference: Segment? = null, fix: Fix? = null,
-    region: Region? = null, focus: Any? = null, locate: (() -> Unit)? = null, old: Boolean = false
+    region: Region? = null, focus: Any? = null, locate: (() -> Unit)? = null, old: Boolean = false,
+    marks: List<Waypoint> = emptyList()
 ) {
     val app = LocalContext.current.applicationContext as TrailApp
     val base = remember(focus, region) {
@@ -46,7 +95,7 @@ fun TrailMap(
             lines.isNotEmpty() -> fit(lines)
             fix != null -> fix.point.world() to 15
             region != null -> region.center.world() to region.zoom
-            else -> World(0.5, 0.5) to 1
+            else -> Point(34.0, 108.0).world() to 3
         }
     }
     var center by remember(base) { mutableStateOf(base.first) }
@@ -60,19 +109,38 @@ fun TrailMap(
     val top = center.y * n - size.height * 0.5 / side
     val col = floor(left).toInt()
     val row = floor(top).toInt()
-    val bitmaps by produceState<Map<Tile, ImageBitmap>>(emptyMap(), region, z, col, row, size) {
-        value = emptyMap()
-        if (region != null && size != IntSize.Zero) {
-            val level = z
-            value = withContext(Dispatchers.IO) {
-                buildMap {
-                    for (x in col..col+ceil(size.width / side).toInt())
-                        for (y in row..row+ceil(size.height / side).toInt()) {
-                            ensureActive()
-                            val key = Tile(level, x, y)
-                            runCatching { app.atlas.read(key) }.getOrNull()?.let { put(key, it) }
-                        }
+    val endCol = ceil(left + size.width / side).toInt()
+    val endRow = ceil(top + size.height / side).toInt()
+    val atlas = app.atlas
+    val packages = atlas.packages
+    val online = atlas.online && locate != null
+    val places by produceState<Places?>(null, app) {
+        value = withContext(Dispatchers.IO) { Places(app) }
+    }
+    val overview = if (z <= 5) ImageBitmap.imageResource(R.drawable.overview) else null
+    if (locate != null && size != IntSize.Zero) SideEffect {
+        atlas.view = Coverage(left/n, top/n, (left + size.width / side)/n, (top + size.height / side)/n) to z
+    }
+    val bitmaps by produceState<Map<Tile, Rendered>>(emptyMap(), region, packages, online, z, col, row, endCol, endRow) {
+        val level = z
+        val keys = (col until endCol).flatMap { x ->
+            (max(0, row) until min(1 shl level, endRow)).map { y -> Tile(level, x, y) }
+        }
+        value = withContext(Dispatchers.IO) {
+            keys.mapNotNull { key -> atlas.read(key, region?.key)?.let { key to it } }.toMap()
+        }
+        if (online && level <= 19) {
+            delay(350) // Never prefetch outside the settled viewport.
+            val results = mutableMapOf<Tile, Rendered?>()
+            for (key in keys) {
+                if (key in value || !atlas.online) continue
+                val normalized = key.normalized()
+                if (!results.containsKey(normalized)) {
+                    results[normalized] = withContext(Dispatchers.IO) {
+                        runCatching { if (atlas.online) atlas.network.get(key) else null }.getOrNull()
+                    }
                 }
+                results[normalized]?.let { value = value + (key to it) }
             }
         }
     }
@@ -88,14 +156,17 @@ fun TrailMap(
     val stale = MaterialTheme.colorScheme.outline
     val track = Color(0xFFEE6B32)
     val metresPerPixel = 40075016.69 * cos(Math.toRadians(center.point().lat)) / span
-    val scale = (metresPerPixel * side * 0.3).roundToInt().coerceAtLeast(1)
-    Box(modifier.onSizeChanged { size = it }) {
+    val maximum = metresPerPixel * side * .32
+    val unit = 10.0.pow(floor(log10(maximum)))
+    val scale = (unit * when { maximum >= 5*unit -> 5; maximum >= 2*unit -> 2; else -> 1 }).coerceAtLeast(1.0)
+    Box(modifier.clip(RoundedCornerShape(20.dp)).onSizeChanged { size = it }) {
         Canvas(Modifier.fillMaxSize().pointerInput(side, base) {
             var factor = 1f
             detectTransformGestures { _, pan, zoom, _ ->
                 following = false
                 val pixels = side.toDouble() * (1 shl z)
-                center = World(center.x - pan.x / pixels, (center.y - pan.y / pixels).coerceIn(0.0, 1.0))
+                val shift = center.x - pan.x / pixels
+                center = World(shift - floor(shift), (center.y - pan.y / pixels).coerceIn(0.0, 1.0))
                 factor *= zoom
                 if (factor > 1.5 || factor < 0.66) {
                     z = (z + if (factor > 1) 1 else -1).coerceIn(0, 22)
@@ -114,7 +185,18 @@ fun TrailMap(
                 val y = ((i - top*3 % 1) * side / 3).toFloat()
                 drawLine(grid, Offset(0f,y), Offset(w,y))
             }
-            bitmaps.forEach { (tile, bmp) ->
+            if (overview != null) {
+                val offsetY = (-top * side).roundToInt()
+                for (world in floor(left / n).toInt()..floor((left + w/side)/n).toInt()) {
+                    drawImage(overview, dstOffset = IntOffset(((world*n-left)*side).roundToInt(), offsetY),
+                        dstSize = IntSize(span.roundToInt(), span.roundToInt()))
+                }
+                val dark = bg.luminance() < .4f
+                if (dark) drawRect(Color(0xAB142E2C))
+                drawIntoCanvas { places?.paint(it.nativeCanvas, center, span, density, dark) }
+            }
+            bitmaps.forEach { (tile, rendered) ->
+                val bmp = rendered.bitmap
                 if (tile.z == z) drawImage(bmp, dstOffset = IntOffset(((tile.x-left)*side).roundToInt(),
                     ((tile.y-top)*side).roundToInt()), dstSize = IntSize(ceil(side).toInt(), ceil(side).toInt()))
             }
@@ -135,13 +217,24 @@ fun TrailMap(
                     last = a
                 }
                 val dash = if (dashed) PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 6.dp.toPx())) else null
+                drawPath(path, Color.White.copy(alpha = .85f),
+                    style = Stroke(7.dp.toPx(), cap = StrokeCap.Round, pathEffect = dash))
                 drawPath(path, if (dashed) Color(0xFF366BD6) else track,
                     style = Stroke(4.dp.toPx(), cap = StrokeCap.Round, pathEffect = dash))
-                drawCircle(ink, 5.dp.toPx(), pos(part.first()))
-                if (part.size > 1) drawCircle(track, 5.dp.toPx(), pos(part.last()))
+                drawCircle(Color.White, 8.dp.toPx(), pos(part.first()))
+                drawCircle(Color(0xFF00865C), 6.dp.toPx(), pos(part.first()))
+                if (part.size > 1) {
+                    drawCircle(Color.White, 6.dp.toPx(), pos(part.last()))
+                    drawCircle(Color(0xFFBF3824), 4.dp.toPx(), pos(part.last()))
+                }
             }
             reference?.let { line(it, true) }
             lines.forEach { line(it, false) }
+            for (mark in marks) {
+                val anchor = pos(mark.point)
+                drawCircle(Color.White, 7.dp.toPx(), anchor)
+                drawCircle(Color(0xFF764AAF), 5.dp.toPx(), anchor)
+            }
             fix?.let {
                 val a = pos(it.point)
                 val c = if (old) stale else Color(0xFF2765DC)
@@ -150,28 +243,70 @@ fun TrailMap(
                 drawCircle(c, 6.dp.toPx(), a)
             }
         }
-        Surface(Modifier.padding(10.dp).align(Alignment.TopStart), shape = RoundedCornerShape(10.dp)) {
-            Text(when {
-                old -> "上次位置 · 已过期"
-                bitmaps.isEmpty() -> "无底图 · 轨迹视图"
-                else -> region?.label.orEmpty()
-            } + "   z" + z, Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
+        val credits = bitmaps.values.map { it.credit }.filter { it.isNotBlank() }.distinct()
+        val osm = OSM_CREDIT in credits
+        val desc = when {
+            old -> "位置已过期"
+            bitmaps.isNotEmpty() -> if (osm) "在线地图 / 缓存" else "离线地图"
+            overview != null -> "地理概览"
+            else -> "此范围无底图"
         }
-        Column(Modifier.align(Alignment.CenterEnd).padding(8.dp)) {
-            FilledTonalIconButton({ z = min(z+1, 22) }) { Text("＋") }
-            FilledTonalIconButton({ z = max(z-1, 0) }) { Text("−") }
-            if (locate != null) FilledTonalIconButton({
-                following = true
-                if (fix != null) { center = fix.point.world(); z = max(z, 15) }
-                locate()
-            }) { Text("◎", fontSize = 22.sp) }
+        Surface(Modifier.padding(12.dp).align(Alignment.TopStart), shape = RoundedCornerShape(12.dp), shadowElevation = 2.dp) {
+            Row(Modifier.padding(10.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(7.dp)) { drawCircle(if (old || bitmaps.isEmpty() && overview == null) track else ink) }
+                Text("  $desc  ·  $z 级", style = MaterialTheme.typography.labelMedium)
+            }
         }
-        Surface(Modifier.align(Alignment.BottomStart).padding(10.dp), shape = RoundedCornerShape(8.dp)) {
-            Column(Modifier.padding(6.dp)) {
-                HorizontalDivider(Modifier.width(with(LocalDensity.current) { (scale / metresPerPixel).toFloat().toDp() }), color = ink)
-                Text((if (scale < 1000) "$scale m" else "%.1f km".format(scale / 1000.0)) +
-                    if (bitmaps.isEmpty()) "" else "  " + region?.attribution.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall)
+        if (locate != null && size.height > 280 * LocalDensity.current.density) Surface(Modifier.align(Alignment.TopEnd).padding(12.dp),
+            shape = androidx.compose.foundation.shape.CircleShape, shadowElevation = 2.dp) {
+            Canvas(Modifier.size(42.dp).semantics { contentDescription = "地图上方为北" }) {
+                val x = this.center.x
+                val y = this.center.y
+                val r = 13.dp.toPx()
+                for (sign in listOf(-1,1)) drawPath(Path().apply {
+                    moveTo(x, y + sign*r)
+                    lineTo(x-r*.37f,y)
+                    lineTo(x+r*.37f,y)
+                    close()
+                }, if (sign < 0) Color(0xFFE45834) else stale)
+            }
+        }
+        Surface(Modifier.align(Alignment.CenterEnd).padding(10.dp),
+            shadowElevation = 3.dp, shape = RoundedCornerShape(16.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton({ z = min(z+1, 22) }, enabled = z < 22) { Icon(Icons.Default.Add, "放大地图") }
+                HorizontalDivider(Modifier.width(24.dp))
+                IconButton({ z = max(z-1, 0) }, enabled = z > 0) {
+                    Canvas(Modifier.size(18.dp).semantics { contentDescription = "缩小地图" }) {
+                        drawLine(ink, Offset(0f,this.center.y), Offset(this.size.width,this.center.y), 2.dp.toPx())
+                    }
+                }
+                if (locate != null) {
+                    HorizontalDivider(Modifier.width(24.dp))
+                    IconButton({
+                        following = true
+                        if (fix != null) { center = fix.point.world(); z = max(z, 15) }
+                        locate()
+                    }) { Icon(Icons.Default.LocationOn, "定位并居中", tint = if (following) ink else stale) }
+                }
+            }
+        }
+        val uriHandler = LocalUriHandler.current
+        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.SpaceBetween) {
+            Surface(shape = RoundedCornerShape(8.dp)) {
+                Column(Modifier.padding(6.dp)) {
+                    HorizontalDivider(Modifier.width(with(LocalDensity.current) { (scale / metresPerPixel).toFloat().toDp() }), color = ink)
+                    Text(if (scale < 1000) scale.toInt().toString() + " m" else (scale/1000).toInt().toString() + " km",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            val source = credits.joinToString(" · ").ifBlank { if (overview != null) "Natural Earth" else "" }
+            if (source.isNotEmpty()) Surface(shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.padding(start = 4.dp).clickable(enabled = osm) {
+                    runCatching { uriHandler.openUri("https://www.openstreetmap.org/copyright") }
+                }) {
+                Text(source, Modifier.padding(5.dp, 2.dp), fontSize = 11.sp, lineHeight = 13.sp)
             }
         }
     }

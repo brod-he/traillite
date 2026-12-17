@@ -10,7 +10,11 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -45,7 +49,9 @@ class MainActivity : ComponentActivity() {
     private var finishId by mutableStateOf<String?>(null)
     private val app get() = application as TrailApp
     private val gps by lazy { getSystemService(LocationManager::class.java) }
+    private var needNotice = true
     private var pending by mutableStateOf<(() -> Unit)?>(null)
+    private var requestGps by mutableStateOf(false)
     private var requestSettings by mutableStateOf(false)
     private var message by mutableStateOf<String?>(null)
 
@@ -56,18 +62,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             var theme by remember { mutableIntStateOf(app.prefs.getInt("theme", 0)) }
             val dark = theme == 2 || (theme == 0 && isSystemInDarkTheme())
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF80DBB8),
+            LaunchedEffect(dark) {
+                val bars = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
+                enableEdgeToEdge(bars, bars)
+            }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF80DBB8), onPrimary = Color(0xFF072D24),
+                secondaryContainer = Color(0xFF224F45), onSecondaryContainer = Color(0xFFC4F7E4),
+                surfaceContainer = Color(0xFF152F29), onSurface = Color(0xFFF6FAF6),
                 surface = Color(0xFF10221E), background = Color(0xFF10221E),
                 surfaceVariant = Color(0xFF233D36)) else lightColorScheme(
-                primary = Color(0xFF00674D), secondaryContainer = Color(0xFFCDEEE2),
+                primary = Color(0xFF005F49), onPrimary = Color.White,
+                onSurface = Color(0xFF172E26), onBackground = Color(0xFF172E26),
+                surfaceContainer = Color(0xFFFAFCF9), secondaryContainer = Color(0xFFCDEEE2),
                 onSecondaryContainer = Color(0xFF004832), surface = Color(0xFFF7FBF8),
                 background = Color(0xFFF7FBF8), surfaceVariant = Color(0xFFE0EEE6))) {
-                var accepted by remember { mutableStateOf(app.prefs.getBoolean("accepted", false)) }
+                var accepted by remember { mutableStateOf(app.prefs.getBoolean("privacy2", false)) }
                 if (!accepted) {
                     AlertDialog(onDismissRequest = { finish() }, title = { Text("欢迎使用轻迹") },
                         text = { Text(PRIVACY) },
                         confirmButton = { TextButton({
-                            app.prefs.edit { putBoolean("accepted", true) }
+                            app.prefs.edit { putBoolean("privacy2", true) }
                             accepted = true
                         }) { Text("同意并进入") } },
                         dismissButton = { TextButton({ finish() }) { Text("退出") } })
@@ -101,11 +115,15 @@ class MainActivity : ComponentActivity() {
             requestSettings = true
             return
         }
-        if (!gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            message = "请先在系统设置中开启 GPS 定位"
+        if (LocationManager.GPS_PROVIDER !in gps.allProviders) {
+            message = "该设备不支持 GPS，仍可浏览或导入路线"
             return
         }
-        if (!getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
+        if (!gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            requestGps = true
+            return
+        }
+        if (needNotice && !getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
             message = "通知未开启，锁屏提醒可能不可见。仍可在应用内操作。"
         next?.invoke()
     }
@@ -114,7 +132,7 @@ class MainActivity : ComponentActivity() {
     private fun locateOnce() {
         if (!precise() || app.sessions.interval > 0 && app.sessions.active) return
         val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) = app.sessions.locate(location.asFix())
+            override fun onLocationChanged(location: Location) = app.sessions.processLocation(location)
             override fun onProviderEnabled(provider: String) {}
             override fun onProviderDisabled(provider: String) {}
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
@@ -126,7 +144,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         Handler(mainLooper).postDelayed({ gps.removeUpdates(listener) }, 30000)
-        message = "正在获取当前位置，请在开阔处等待"
+        android.widget.Toast.makeText(this, "正在定位，请在开阔处等待", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     @Composable private fun Home(theme: Int, changeTheme: (Int) -> Unit) {
@@ -163,6 +181,11 @@ class MainActivity : ComponentActivity() {
         suspend fun refresh() { entries = withContext(Dispatchers.IO) { library.list() } }
         LaunchedEffect(Unit) {
             runCatching {
+                withContext(Dispatchers.IO) {
+                    File(cacheDir, "exports").listFiles()?.filter {
+                        it.lastModified() < System.currentTimeMillis() - 86_400_000
+                    }?.forEach { it.deleteRecursively() }
+                }
                 refresh()
                 region = withContext(Dispatchers.IO) { app.atlas.load() }
             }.onFailure { message = "读取本地数据失败，请检查离线包和可用空间" }
@@ -177,16 +200,22 @@ class MainActivity : ComponentActivity() {
             } else authorized()
         }
         val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
-            if (precise()) notifications() else authorized()
+            if (precise() && needNotice) notifications() else authorized()
         }
-        fun authorize(action: () -> Unit) {
+        fun authorize(notifyNeeded: Boolean = true, action: () -> Unit) {
+            needNotice = notifyNeeded
             pending = action
-            if (!precise()) authPrompt = true else notifications()
+            if (!precise()) authPrompt = true else if (notifyNeeded) notifications() else authorized()
         }
         if (authPrompt) Confirm("记录和跟随需要精确位置。锁屏期间通过前台服务持续定位，通知用于控制记录及路线提醒。",
             { authPrompt = false; pending = null }) {
             authPrompt = false
             permissions.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+        }
+        if (requestGps) Confirm("GPS 已关闭。打开定位设置后，请返回轻迹重新操作。",
+            { requestGps = false }) {
+            requestGps = false
+            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
         }
         if (requestSettings) Confirm("未获精确定位权限。仍可浏览和管理轨迹，是否打开应用设置？",
             { requestSettings = false }) {
@@ -201,7 +230,13 @@ class MainActivity : ComponentActivity() {
             external = null
             work {
                 candidates = withContext(Dispatchers.IO) {
-                    requireNotNull(contentResolver.openInputStream(uri)).use { Gpx.read(it) }
+                    val column = android.provider.OpenableColumns.DISPLAY_NAME
+                    val filename = runCatching {
+                        contentResolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0)?.substringBeforeLast('.') else null
+                        }
+                    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.take(120) ?: "导入轨迹"
+                    requireNotNull(contentResolver.openInputStream(uri)).use { Gpx.read(it, filename) }
                 }
             }
         }
@@ -223,6 +258,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         val d = sessions.draft
+        val keepScreen = tab == 0 && sessions.route != null && app.prefs.getBoolean("awake", false)
+        DisposableEffect(keepScreen) {
+            val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            if (keepScreen) window.addFlags(flag)
+            onDispose { window.clearFlags(flag) }
+        }
         LaunchedEffect(finishId, d?.id) {
             if (finishId != null && finishId == d?.id && sessions.recording) {
                 val id = finishId!!
@@ -240,10 +281,10 @@ class MainActivity : ComponentActivity() {
                         Text("返回地图  ·  " + if (sessions.recording) "记录会话" else "跟随路线")
                     }
                 }
-                NavigationBar {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     listOf("地图","轨迹","设置").forEachIndexed { i, label ->
                         NavigationBarItem(tab == i, { tab = i; selected = null },
-                            icon = { Text(listOf("△","≋","⚙")[i], fontSize = 23.sp) }, label = { Text(label) })
+                            icon = { Icon(listOf(Icons.Default.Place, Icons.AutoMirrored.Filled.List, Icons.Default.Settings)[i], null) }, label = { Text(label) })
                     }
                 }
             }
@@ -255,7 +296,7 @@ class MainActivity : ComponentActivity() {
                         Detail(entry, trail, region, { selected = null }, { segment ->
                             if (sessions.route != null) message = "请先退出当前跟随"
                             else authorize {
-                                sessions.follow(Route(entry, segment))
+                                sessions.follow(Route(entry, segment, trail.marks))
                                 selected = null
                                 tab = 0
                             }
@@ -269,7 +310,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }, { share ->
-                            confirm("GPX 包含精确位置，可能包含时间和住所附近的路线。确认继续？") {
+                            confirm("GPX 包含精确位置、已添加的航点及名称，可能包含时间和住所附近的路线。确认继续？") {
                                 val filename = entry.name.replace(Regex("[^一-龥a-zA-Z0-9._-]"), "_").take(50) +
                                     "_" + date(entry.created, "yyyyMMdd_HHmm") + ".gpx"
                                 if (!share) {
@@ -290,7 +331,7 @@ class MainActivity : ComponentActivity() {
                             }
                         })
                     }
-                    tab == 0 -> Dashboard(sessions, region, { authorize { locateOnce() } }, { tab = 2 },
+                    tab == 0 -> Dashboard(sessions, region, { authorize(false) { locateOnce() } }, { tab = 2 },
                         { authorize { sessions.record() } }, {
                             if (d != null) confirm("结束记录？轨迹将保留在本机，待你保存。") { sessions.finish(d.id) }
                         }, { dialog = "保存" }, {
@@ -301,22 +342,23 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         })
-                    tab == 1 -> History(entries, { importer.launch(arrayOf("*/*")) }, { entry ->
+                    tab == 1 -> History(entries, { importer.launch(arrayOf("*/*")) }, { tab = 0 }, { entry ->
                         work { selected = entry to withContext(Dispatchers.IO) { library.open(entry) } }
                     })
-                    else -> Options(theme, changeTheme, region, {
-                        confirm("请选择可信且有权使用的栅格 MBTiles。导入成功后将替换现有离线包。") {
-                            mapPicker.launch(arrayOf("*/*"))
-                        }
-                    }, {
-                        confirm("移除本机离线地图？已保存的轨迹会保留。") {
-                            work { withContext(Dispatchers.IO) { app.atlas.delete() }; region = null }
+                    else -> MapOptions(theme, changeTheme, {
+                        mapPicker.launch(arrayOf("*/*"))
+                    }, { pack -> region = pack; tab = 0 }, { key ->
+                        confirm("移除此离线包？已保存的轨迹会保留。") {
+                            work {
+                                withContext(Dispatchers.IO) { app.atlas.delete(key) }
+                                if (region?.key == key) region = app.atlas.packages.firstOrNull()
+                            }
                         }
                     })
                 }
             }
         }
-        if (candidates.isNotEmpty()) ImportPreview(candidates, region, { candidates = emptyList() }) { trail ->
+        if (candidates.isNotEmpty()) ImportPreview(candidates, region, { if (!busy) candidates = emptyList() }) { trail ->
             work {
                 val entry = withContext(Dispatchers.IO) { library.save(trail, "其他", "") }
                 candidates = emptyList()
@@ -334,7 +376,7 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.IO) { library.edit(updated) }
                         selected = updated to requireNotNull(detail).second.copy(name = name)
                     } else if (d != null && !sessions.recording) {
-                        val trail = Trail(name, d.segments)
+                        val trail = Trail(name, d.segments, d.marks)
                         val entry = withContext(Dispatchers.IO) { library.save(trail, type, note, d) }
                         sessions.clearSaved(d.id)
                         selected = entry to trail
@@ -356,4 +398,4 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-const val PRIVACY = "轻迹使用 GPS 记录和跟随路线。数据保存在本机，此开发版不联网、不上传位置。卸载会清除私有数据，请提前导出 GPX。导出或分享的文件含位置和时间，请谨慎选择接收方。户外请结合实地环境判断，勿将轨迹作为唯一安全依据。"
+const val PRIVACY = "轻迹在记录和跟随期间使用 GPS，锁屏后继续定位。轨迹保存在本机。默认离线，只有主动开启在线地图后才向 OpenStreetMap 发送视野瓦片请求，可能暴露大致位置。卸载会清除私有数据，请提前导出 GPX。导出或分享的文件含位置和时间，请谨慎选择接收方。户外请结合实地环境判断，勿将轨迹作为唯一安全依据。"

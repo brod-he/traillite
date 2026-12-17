@@ -7,3 +7,5 @@ build/
 *.jks
 *.keystore
 *.apk
+*.p12
+*.pem
