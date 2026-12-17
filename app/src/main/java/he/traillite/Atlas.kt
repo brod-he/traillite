@@ -72,6 +72,7 @@ class Atlas(private val context: Context) {
     var damaged by mutableStateOf<List<String>>(emptyList())
         private set
     var view: Pair<Coverage, Int>? = null
+    internal val regional by lazy { RegionalMap(context) }
     val network by lazy { OnlineTiles(context) }
     val sources = MapSources(context) { network.stop() }
     val online get() = sources.source != MapSource.LOCAL

@@ -24,8 +24,8 @@ import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import kotlin.math.*
 
-private class Places(context: android.content.Context) {
-    private val cities = context.resources.openRawResource(R.raw.places).bufferedReader().useLines { lines ->
+private class Places(context: android.content.Context, regional: Boolean) {
+    private val cities = context.resources.openRawResource(if (regional) R.raw.regional_places else R.raw.places).bufferedReader().useLines { lines ->
         lines.map {
             val (x, y, title) = it.split('\t')
             World(x.toDouble(), y.toDouble()) to title
@@ -95,7 +95,7 @@ fun TrailMap(
             lines.isNotEmpty() -> fit(lines)
             fix != null -> fix.point.world() to 15
             region != null -> region.center.world() to region.zoom
-            else -> Point(34.0, 108.0).world() to 3
+            else -> Point(34.0, 108.0).world() to 6
         }
     }
     var center by remember(base) { mutableStateOf(base.first) }
@@ -121,20 +121,33 @@ fun TrailMap(
     LaunchedEffect(selection) { z = z.coerceIn(limits) }
     val n = 1 shl z
     val span = side.toDouble() * n
-    val left = center.x * n - size.width * 0.5 / side
-    val top = center.y * n - size.height * 0.5 / side
+    val projection = remember(source) { DisplayProjection(source) }
+    val display = projection.camera(center)
+    val left = display.x * n - size.width * 0.5 / side
+    val top = display.y * n - size.height * 0.5 / side
     val col = floor(left).toInt()
     val row = floor(top).toInt()
     val endCol = ceil(left + size.width / side).toInt()
     val endRow = ceil(top + size.height / side).toInt()
     val packages = atlas.packages
     val online = source != MapSource.LOCAL
-    val places by produceState<Places?>(null, app) {
-        value = withContext(Dispatchers.IO) { Places(app) }
+    val showRegion = !online && z in 6..10 && size != IntSize.Zero
+    val regional by key(showRegion) {
+        val cols = floor(left*128/n).toInt() until ceil((left+size.width/side)*128/n).toInt()
+        val rows = floor(top*128/n).toInt() until ceil((top+size.height/side)*128/n).toInt()
+        val sampled = z == 6
+        produceState<Map<Tile, ImageBitmap>>(emptyMap(), sampled, cols, rows) {
+            if (showRegion) value = withContext(Dispatchers.IO) {
+                atlas.regional.visible(cols, rows, sampled)
+            }
+        }
+    }
+    val places by produceState<Places?>(null, app, showRegion) {
+        value = withContext(Dispatchers.IO) { Places(app, showRegion) }
     }
     val overview = if (z <= 5) ImageBitmap.imageResource(R.drawable.overview) else null
     if (locate != null && size != IntSize.Zero) SideEffect {
-        atlas.view = Coverage(left/n, top/n, (left + size.width / side)/n, (top + size.height / side)/n) to z
+        atlas.view = if (source.community) null else Coverage(left/n, top/n, (left + size.width / side)/n, (top + size.height / side)/n) to z
     }
     var retry by remember(selection) { mutableIntStateOf(0) }
     var warning by remember(selection) { mutableStateOf<String?>(null) }
@@ -167,6 +180,7 @@ fun TrailMap(
                     try {
                         results[normalized] = withContext(Dispatchers.IO) {
                             if (!active()) null
+                            else if (source.community) atlas.network.community.get(source, tile, ::active)
                             else if (source.provider == Provider.TDT) atlas.network.tianditu.get(selection, tile, ::active)
                             else atlas.network.get(tile)
                         }
@@ -205,8 +219,9 @@ fun TrailMap(
             detectTransformGestures { _, pan, zoom, _ ->
                 following = false
                 val pixels = side.toDouble() * (1 shl z)
-                val shift = center.x - pan.x / pixels
-                center = World(shift - floor(shift), (center.y - pan.y / pixels).coerceIn(0.0, 1.0))
+                val view = projection.camera(center)
+                val shift = view.x - pan.x / pixels
+                center = projection.unproject(World(shift - floor(shift), (view.y - pan.y / pixels).coerceIn(0.0, 1.0)))
                 factor *= zoom
                 if (factor > 1.5 || factor < 0.66) {
                     z = (z + if (factor > 1) 1 else -1).coerceIn(limits)
@@ -231,6 +246,13 @@ fun TrailMap(
                     drawImage(overview, dstOffset = IntOffset(((world*n-left)*side).roundToInt(), offsetY),
                         dstSize = IntSize(span.roundToInt(), span.roundToInt()))
                 }
+            }
+            regional.forEach { (tile, bitmap) ->
+                val extent = ceil(span / 128).toInt()
+                drawImage(bitmap, dstOffset = IntOffset(((tile.x/128.0-left/n)*span).roundToInt(),
+                    ((tile.y/128.0-top/n)*span).roundToInt()), dstSize = IntSize(extent,extent))
+            }
+            if (overview != null || regional.isNotEmpty()) {
                 val dark = bg.luminance() < .4f
                 if (dark) drawRect(Color(0xAB142E2C))
                 drawIntoCanvas { places?.paint(it.nativeCanvas, center, span, density, dark) }
@@ -244,9 +266,9 @@ fun TrailMap(
                 }
             }
             fun pos(p: Point): Offset {
-                val world = p.world()
-                return Offset(w/2 + (Math.IEEEremainder(world.x-center.x, 1.0)*span).toFloat(),
-                    h/2 + ((world.y-center.y)*span).toFloat())
+                val world = projection.world(p)
+                return Offset(w/2 + (Math.IEEEremainder(world.x-display.x, 1.0)*span).toFloat(),
+                    h/2 + ((world.y-display.y)*span).toFloat())
             }
             fun line(part: Segment, dashed: Boolean) {
                 val path = Path()
@@ -291,14 +313,15 @@ fun TrailMap(
         val desc = when {
             old -> "位置已过期"
             fetching && bitmaps.isEmpty() -> "加载中"
-            source.provider == Provider.TDT && bitmaps.isNotEmpty() -> source.title
+            (source.community || source.provider == Provider.TDT) && bitmaps.isNotEmpty() -> source.title
             bitmaps.isNotEmpty() -> if (osm) "在线地图 / 缓存" else "离线地图"
+            regional.isNotEmpty() -> "道路概览"
             overview != null -> "地理概览"
             else -> "此范围无底图"
         }
         Surface(Modifier.padding(12.dp).align(Alignment.TopStart), shape = RoundedCornerShape(12.dp), shadowElevation = 2.dp) {
             Row(Modifier.padding(10.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Canvas(Modifier.size(7.dp)) { drawCircle(if (old || bitmaps.isEmpty() && overview == null) track else ink) }
+                Canvas(Modifier.size(7.dp)) { drawCircle(if (old || bitmaps.isEmpty() && overview == null && regional.isEmpty()) track else ink) }
                 Text("  $desc  ·  $z 级", style = MaterialTheme.typography.labelMedium)
             }
         }
@@ -339,11 +362,23 @@ fun TrailMap(
                 }
             }
         }
-        warning?.let { hint ->
-            Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 54.dp).padding(horizontal = 16.dp)
-                .clickable { retry++ }, color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(12.dp)) {
-                Text(hint + " · 重试", Modifier.padding(10.dp), style = MaterialTheme.typography.labelMedium)
+        if (warning != null) {
+            Surface(Modifier.align(Alignment.BottomCenter).padding(bottom = 52.dp).padding(horizontal = 10.dp),
+                color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
+                Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(warning.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                    TextButton({ retry++ }) { Text("重试") }
+                    TextButton({
+                        atlas.sources.select(MapSource.LOCAL)
+                        if (packages.isEmpty()) z = min(z, 10)
+                    }) { Text("转离线") }
+                }
+            }
+        } else if (!online && locate != null && bitmaps.isEmpty() && z > 10 &&
+            center.x in 88.0/128..114.0/128 && center.y in 40.0/128..61.0/128) {
+            FilledTonalButton({ following = false; z = 10 },
+                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 48.dp)) {
+                Text("查看道路概览")
             }
         }
         val uriHandler = LocalUriHandler.current
@@ -356,7 +391,7 @@ fun TrailMap(
                         style = MaterialTheme.typography.labelSmall)
                 }
             }
-            val source = credits.joinToString(" · ").ifBlank { if (overview != null) "Natural Earth" else "" }
+            val source = credits.joinToString(" · ").ifBlank { if (overview != null || regional.isNotEmpty()) "Natural Earth" else "" }
             if (source.isNotEmpty()) Surface(shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.padding(start = 4.dp).clickable(enabled = osm) {
                     runCatching { uriHandler.openUri("https://www.openstreetmap.org/copyright") }

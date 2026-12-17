@@ -52,7 +52,7 @@ fun MapOptions(theme: Int, change: (Int) -> Unit, pick: () -> Unit, show: (Regio
             FilledTonalButton({ choosing = true }, Modifier.fillMaxWidth(), enabled = atlas.sources.ready) {
                 Text("切换图源 · " + atlas.sources.source.title)
             }
-            Text("图源仅用于首页。导入预览和轨迹详情保持离线。高德和天地图需单独授权。", style = MaterialTheme.typography.bodySmall)
+            Text("图源仅用于首页。导入预览和轨迹详情保持离线。试验图源无需填写 Key。", style = MaterialTheme.typography.bodySmall)
             TextButton({
                 scope.launch {
                     cacheMessage = withContext(Dispatchers.IO) {
@@ -78,7 +78,7 @@ fun MapOptions(theme: Int, change: (Int) -> Unit, pick: () -> Unit, show: (Regio
         }
         Section("隐私与安全") {
             Text(PRIVACY, style = MaterialTheme.typography.bodyMedium)
-            Text("地理概览使用 Natural Earth 公有领域数据。概览不显示实际步道，不能用于判断通行条件。")
+            Text("地理和道路概览使用 Natural Earth 公有领域数据。概览不显示实际步道，不能用于判断通行条件。")
             Text("TrailLite  /  " + BuildConfig.VERSION_NAME, color = MaterialTheme.colorScheme.primary)
         }
     }

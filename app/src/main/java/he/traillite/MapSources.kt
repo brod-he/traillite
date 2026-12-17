@@ -15,19 +15,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 enum class Provider(val title: String, val registration: String = "") {
-    LOCAL("离线地图"), AMAP("高德", "https://console.amap.com/dev/key/app"),
-    TDT("天地图", "https://lbs.tianditu.gov.cn/"), OSM("OpenStreetMap")
+    LOCAL("离线地图"), AMAP_WEB("高德 · 试验"), GEOQ("智图 · 试验"),
+    OSM("OpenStreetMap"), AMAP("高德", "https://console.amap.com/dev/key/app"),
+    TDT("天地图", "https://lbs.tianditu.gov.cn/")
 }
 
 enum class MapSource(val title: String, val provider: Provider, val levels: IntRange,
                      val baseLayer: String = "", val labels: String = "") {
     LOCAL("离线地图", Provider.LOCAL, 0..22),
+    ROADS("高德 · 街道", Provider.AMAP_WEB, 3..18),
+    AERIAL("高德 · 卫星", Provider.AMAP_WEB, 3..18),
+    HYBRID("高德 · 混合", Provider.AMAP_WEB, 3..18),
+    GEOQ("智图 · 社区地图", Provider.GEOQ, 3..18),
     AMAP("高德地图", Provider.AMAP, 3..19),
     SATELLITE("高德卫星", Provider.AMAP, 3..18),
     VECTOR("天地图 · 矢量", Provider.TDT, 1..18, "vec", "cva"),
     IMAGE("天地图 · 影像", Provider.TDT, 1..18, "img", "cia"),
     TERRAIN("天地图 · 地形", Provider.TDT, 1..14, "ter", "cta"),
-    OSM("OpenStreetMap", Provider.OSM, 0..19)
+    OSM("OpenStreetMap", Provider.OSM, 0..19);
+
+    val community get() = provider == Provider.AMAP_WEB || provider == Provider.GEOQ
 }
 
 interface MapVault {
@@ -103,6 +110,7 @@ class MapSources(context: Context, private val vault: MapVault = DeviceVault(), 
     suspend fun authorize(source: MapSource, token: String) {
         val p = source.provider
         require(ready && p != Provider.LOCAL)
+        require(p.registration.isNotEmpty() || token.isEmpty())
         val encoded = if (p.registration.isNotEmpty() && token.isNotEmpty()) {
             require(valid(token))
             withContext(Dispatchers.IO) { vault.seal(p, token) }

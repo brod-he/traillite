@@ -27,6 +27,7 @@ private fun fingerprint(context: Context): String {
 @Composable
 fun SourceDialog(sources: MapSources, close: () -> Unit, manage: (() -> Unit)? = null) {
     var editing by remember { mutableStateOf<MapSource?>(null) }
+    var advanced by remember { mutableStateOf(sources.source.provider.registration.isNotEmpty()) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
@@ -42,20 +43,26 @@ fun SourceDialog(sources: MapSources, close: () -> Unit, manage: (() -> Unit)? =
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (target == null) {
                         Text("选择地图", style = MaterialTheme.typography.headlineSmall)
-                        Text("仅影响首页地图，切换时保留记录和路线。", style = MaterialTheme.typography.bodySmall)
+                        Text("下列图源无需填写 Key。切换时保留轨迹和记录。", style = MaterialTheme.typography.bodySmall)
                         for (provider in Provider.entries) {
+                            if (provider == Provider.AMAP) {
+                                TextButton({ advanced = !advanced }) {
+                                    Text(if (advanced) "收起授权图源" else "更多 · 已有 Key 的图源")
+                                }
+                            }
+                            if (!advanced && provider.registration.isNotEmpty()) continue
                             val group = MapSource.entries.filter { it.provider == provider }
                             val approved = sources.permitted(provider)
                             if (provider != Provider.LOCAL) {
                                 HorizontalDivider()
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(if (provider == Provider.OSM) "其他" else provider.title,
+                                    Text(if (provider == Provider.OSM) "其他" else if (provider == Provider.AMAP) "高德 SDK" else provider.title,
                                         Modifier.weight(1f), fontWeight = FontWeight.Bold)
                                     if (approved) {
                                         TextButton({ editing = group.firstOrNull { it == sources.source } ?: group.first() }) {
                                             Text("管理授权")
                                         }
-                                    } else Text(if (provider == Provider.OSM) "需联网" else "需配置 Key",
+                                    } else Text(if (provider.registration.isEmpty()) "免 Key" else "需配置 Key",
                                         style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -86,6 +93,10 @@ fun SourceDialog(sources: MapSources, close: () -> Unit, manage: (() -> Unit)? =
                         }
                         Text(target.title, style = MaterialTheme.typography.headlineSmall)
                         Text(when (p) {
+                            Provider.AMAP_WEB, Provider.GEOQ ->
+                                "将向" + (if (p == Provider.AMAP_WEB) "高德" else "智图") +
+                                "发送当前视野的瓦片请求。服务方可通过 IP 和瓦片编号推断位置。\n\n" +
+                                "社区接入方式，无需输入 Key。服务可能变更、限流或停用。坐标转换为近似值，请核对实际位置。仅供小范围试用，不支持批量下载。"
                             Provider.AMAP -> "同意后加载高德地图 SDK。高德将处理应用及设备信息、IP、地图视野和显示路线所需的坐标。定位和记录仍使用系统 GPS。"
                             Provider.TDT -> "向天地图发送 Key 和当前视野的底图、中文注记请求。服务方可通过 IP 和瓦片编号推断大致位置。请使用允许移动端调用地图服务的授权。"
                             else -> "向 OpenStreetMap 请求当前视野的地图。对方可获知 IP、视野和缩放级别，可能推断位置。仅供交互浏览。"

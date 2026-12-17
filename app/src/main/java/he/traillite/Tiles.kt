@@ -31,7 +31,8 @@ class OnlineTiles(private val context: Context) {
     private val offline = CacheControl.Builder().onlyIfCached().maxStale(365, TimeUnit.DAYS).build()
     private var backoff = 0L
     val tianditu = Tianditu()
-    fun stop() { http.dispatcher.cancelAll(); tianditu.stop() }
+    val community = CommunityTiles()
+    fun stop() { http.dispatcher.cancelAll(); tianditu.stop(); community.stop() }
     fun clear() = cache.evictAll()
     fun get(tile: Tile): Rendered? {
         val key = tile.normalized()

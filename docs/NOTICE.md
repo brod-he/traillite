@@ -16,7 +16,23 @@
 | ne_50m_rivers_lake_centerlines.geojson | rivers_lake_centerlines.json | f286e0ce978fde999ca2d7a78c764be08542e19b63cded52b05c12d5173ccc51 |
 | ne_50m_populated_places.geojson | cities.json | da4662b7bbfeb897d02f228c5839131dce27acff5717630f91ccff4f67828ee7 |
 
+## 区域道路概览
+
+6–10 级区域概览包含 Natural Earth 1:10m 公有领域道路、地名、陆地、水系和湖泊的概略表达。512 像素切片为本地生成，未下载图商瓦片。数据不标示法律边界，不表示当前交通状况或步道可达性。来源为[上游 GeoJSON](https://github.com/nvkelso/natural-earth-vector/tree/master/geojson) 中以下文件。移除文件名前缀 `ne_10m_`，将扩展名改为 `.json` 后放在同一目录。在项目根目录用安装 Pillow 的 Python 执行 `python tools/region.py 输入目录` 重新生成。
+
+| 上游文件 | SHA-256 |
+|---|---|
+| ne_10m_land.geojson | 1ac90796408bc6ad6911d69448485d3c4dbf2190370080368a09976e1c9f7416 |
+| ne_10m_lakes.geojson | 2d036f53dedec578001c5c30c2959ee7d4eebc1306900fa4367c49929ec8f2d9 |
+| ne_10m_rivers_lake_centerlines.geojson | bb854a900ecbd3b408df46d5e16e3e0f974ba55993f9d8b5c26e855273c0905a |
+| ne_10m_roads.geojson | 66a0c7b438e92fd124822cc5921cfa11042f48c294ade5e0f03f2c6640fd0248 |
+| ne_10m_populated_places.geojson | 9b8e3de09048ef00dfc70357dbb9fa324493f214b5e0ae4daf1aa79a8d10116b |
+
 ## 用户主动开启的在线地图
+
+**高德、GeoQ 智图试验图源**采用开源社区列出的瓦片请求格式，仅供联网交互测试。不含图商数据及第三方凭据。示例代码的许可证不涵盖地图服务及内容。网络可用性、服务许可和具体署名要求未确认。公开发布前需要核验这些条件，并根据许可决定是否保留对应图源。
+
+**坐标显示**采用从 [gcoord 1.0.8](https://github.com/hujiulong/gcoord) 改写的 WGS84 到 GCJ-02 近似转换。Copyright (c) 2018-present, Jiulong Hu。详见 [MIT 许可全文](LICENSE-gcoord.txt)。
 
 **高德地图**使用[高德 Android SDK 11.2.100](https://repo.maven.apache.org/maven2/com/amap/api/3dmap-location-search/11.2.100_loc11.2.100_sea9.8.1/)，适用高德的专有许可。集成包包含定位和搜索组件，轻迹仅调用地图和坐标转换功能。授权后由原生控件展示地图和署名。请阅读[高德隐私政策](https://lbs.amap.com/pages/privacy/)。
 
